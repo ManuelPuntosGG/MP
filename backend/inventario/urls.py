@@ -72,4 +72,18 @@ urlpatterns = [
     # API REST — Pagos
     # ==========================================================================
     path('api/pagos/registrar/', views.api_registrar_pago, name='api_registrar_pago'),
+
+    # ==========================================================================
+    # ADMIN IA & META CATALOG FEED (Uso interno / Meta Commerce Manager)
+    # ==========================================================================
+    path(
+        'api/admin/extraer-producto-imagen/',
+        views.api_admin_extraer_producto_imagen,
+        name='api_admin_extraer_producto_imagen',
+    ),
+    path(
+        'api/feeds/meta-catalog.csv',
+        views.api_meta_catalog_feed,
+        name='api_meta_catalog_feed',
+    ),
 ]

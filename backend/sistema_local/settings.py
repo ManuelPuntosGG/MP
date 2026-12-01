@@ -5,6 +5,30 @@ from pathlib import Path
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _load_dotenv_file(env_path: Path):
+    """Carga variables desde un archivo .env local sin sobrescribir variables del entorno."""
+    if not env_path.is_file():
+        return
+    try:
+        with env_path.open('r', encoding='utf-8') as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, value)
+    except OSError:
+        pass
+
+
+# Cargar .env local si existe (en backend/.env o en la raíz del repo)
+_load_dotenv_file(BASE_DIR / '.env')
+_load_dotenv_file(BASE_DIR.parent / '.env')
+
 # Quick-start development settings - unsuitable for production
 SECRET_KEY = os.environ.get('SECRET_KEY')
 
@@ -242,3 +266,37 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.AllowAny', # Permite lectura pública por defecto
     ],
 }
+
+# ==============================================================================
+# 🤖 IA DE VISIÓN (GEMINI) Y REDES SOCIALES (INSTAGRAM + WHATSAPP BUSINESS)
+# ==============================================================================
+GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
+GEMINI_VISION_MODEL = os.environ.get('GEMINI_VISION_MODEL', 'gemini-3.5-flash-lite')
+GEMINI_API_ENDPOINT = os.environ.get('GEMINI_API_ENDPOINT', '')
+
+META_GRAPH_API_VERSION = os.environ.get('META_GRAPH_API_VERSION', 'v22.0')
+META_ACCESS_TOKEN = os.environ.get('META_ACCESS_TOKEN', '')
+INSTAGRAM_BUSINESS_ACCOUNT_ID = os.environ.get('INSTAGRAM_BUSINESS_ACCOUNT_ID', '')
+META_WHATSAPP_CATALOG_ID = os.environ.get('META_WHATSAPP_CATALOG_ID', '')
+META_CATALOG_FEED_TOKEN = os.environ.get('META_CATALOG_FEED_TOKEN', '')
+
+# Modo simulación en desarrollo local para probar sin publicar en cuentas reales
+SOCIAL_DRY_RUN = os.environ.get('SOCIAL_DRY_RUN', 'True' if DEBUG else 'False') == 'True'
+
+# Plantilla fija oficial de MP Tech para publicaciones en Instagram
+INSTAGRAM_CAPTION_TEMPLATE = (
+    "{nombre} ~ Precio {precio}\n"
+    "💲Precio Publicado en USD (Tasa Euro).\n"
+    "🔝Somos MP Tech - Tienda Virtual, alta calificación en Marketplace (✔️98,8%), "
+    "síguenos en 📷 Instagram: @mp_tech_vzla | 📞 WS: 0️⃣4️⃣2️⃣4️⃣5️⃣0️⃣2️⃣2️⃣2️⃣9️⃣2️⃣ (SOLO MENSAJES).\n"
+    "✅Garantía directa de 120 días.\n"
+    "\n"
+    "👍Se puede probar con antelación si lo desea.\n"
+    "\n"
+    "❓Para cualquier duda o inquietud no dude en preguntarnos.\n"
+    "💳 Aceptamos BS (Tasa USDT), Divisas, Binance, Wally, Zinli o Zelle.\n"
+    "🕑 Entregas desde las 5:00PM de Lunes a Viernes / Sábado y Domingo todo el día.\n"
+    "📍 Ubicados en Naguanagua, Tazajal.\n"
+    "🛵 Delivery a todo Carabobo (Coste según la zona).\n"
+    "🚚 Envíos nacionales a todo el país cobro a destino."
+)

@@ -70,6 +70,13 @@ class Categoria(models.Model):
 
 
 class Producto(models.Model):
+    ESTADOS_PUBLICACION = [
+        ('NO_PUBLICADO', 'No publicado'),
+        ('PENDIENTE', 'Publicando...'),
+        ('PUBLICADO', 'Publicado'),
+        ('ERROR', 'Error'),
+    ]
+
     categoria = models.ForeignKey(Categoria, on_delete=models.PROTECT)
     nombre = models.CharField(max_length=200)
     descripcion = models.TextField()
@@ -78,22 +85,138 @@ class Producto(models.Model):
     imagen = models.ImageField(upload_to='productos/', blank=True, null=True)
     disponible = models.BooleanField(default=True, db_index=True)
 
-    def save(self, *args, **kwargs):
-        if self.imagen:
-            es_nueva = True
-            if self.pk:
-                try:
-                    obj_previo = Producto.objects.get(pk=self.pk)
-                    es_nueva = obj_previo.imagen != self.imagen
-                except Producto.DoesNotExist:
-                    es_nueva = True
+    # Control de publicación omnicanal (marcados por defecto al crear en Admin)
+    publicar_en_instagram = models.BooleanField(
+        default=True,
+        verbose_name="Publicar en Instagram",
+    )
+    publicar_en_whatsapp = models.BooleanField(
+        default=True,
+        verbose_name="Sincronizar con WhatsApp Business",
+    )
+    caption_instagram = models.TextField(
+        blank=True,
+        verbose_name="Caption para Instagram",
+        help_text="Si se deja vacío, se genera automáticamente con la plantilla oficial de MP Tech.",
+    )
 
+    # Trazabilidad Instagram
+    instagram_media_id = models.CharField(
+        max_length=100, blank=True, editable=False, verbose_name="ID Post Instagram"
+    )
+    instagram_estado = models.CharField(
+        max_length=20,
+        choices=ESTADOS_PUBLICACION,
+        default='NO_PUBLICADO',
+        db_index=True,
+        verbose_name="Estado Instagram",
+    )
+    instagram_error = models.TextField(blank=True, verbose_name="Último error Instagram")
+    instagram_publicado_en = models.DateTimeField(
+        null=True, blank=True, verbose_name="Publicado en Instagram"
+    )
+
+    # Trazabilidad WhatsApp Business Catalog (Meta Commerce Manager)
+    whatsapp_catalog_item_id = models.CharField(
+        max_length=100, blank=True, editable=False, verbose_name="ID Catálogo WhatsApp"
+    )
+    whatsapp_estado = models.CharField(
+        max_length=20,
+        choices=ESTADOS_PUBLICACION,
+        default='NO_PUBLICADO',
+        db_index=True,
+        verbose_name="Estado WhatsApp",
+    )
+    whatsapp_error = models.TextField(blank=True, verbose_name="Último error WhatsApp")
+    whatsapp_sincronizado_en = models.DateTimeField(
+        null=True, blank=True, verbose_name="Sincronizado en WhatsApp"
+    )
+
+    @property
+    def whatsapp_retailer_id(self):
+        """Identificador estable del producto dentro del Catálogo de Meta / WhatsApp."""
+        return f"mptech-{self.pk}"
+
+    def formatear_precio_caption(self):
+        """Formatea el precio limpiamente para el caption ($25 o $25.50)."""
+        if self.precio is None:
+            return "$0"
+        valor = float(self.precio)
+        if valor.is_integer():
+            return f"${int(valor)}"
+        return f"${valor:.2f}"
+
+    def construir_caption_instagram(self):
+        """Devuelve el caption personalizado o la plantilla fija oficial de MP Tech."""
+        if self.caption_instagram and self.caption_instagram.strip():
+            return self.caption_instagram.strip()
+        plantilla = getattr(settings, 'INSTAGRAM_CAPTION_TEMPLATE', "{nombre} ~ Precio {precio}")
+        return plantilla.format(
+            nombre=self.nombre,
+            precio=self.formatear_precio_caption(),
+        )
+
+    def obtener_url_imagen_publica(self):
+        """Retorna la URL absoluta de la imagen del producto para consumo de Meta APIs."""
+        if not self.imagen:
+            return ''
+        url = self.imagen.url
+        if url.startswith('http://') or url.startswith('https://'):
+            return url
+        base_url = getattr(settings, 'SITE_BASE_URL', 'http://127.0.0.1:8000').rstrip('/')
+        return f"{base_url}/{url.lstrip('/')}"
+
+    def save(self, *args, **kwargs):
+        obj_previo = None
+        if self.pk:
+            try:
+                obj_previo = Producto.objects.get(pk=self.pk)
+            except Producto.DoesNotExist:
+                obj_previo = None
+
+        if self.imagen:
+            es_nueva = True if obj_previo is None else (obj_previo.imagen != self.imagen)
             if es_nueva:
                 imagen_optimizada = optimizar_imagen(self.imagen)
                 if imagen_optimizada:
                     self.imagen = imagen_optimizada
 
+        # Si el stock llega a 0 en un producto existente, marcar no disponible automáticamente
+        if obj_previo is not None and obj_previo.stock > 0 and self.stock <= 0:
+            self.disponible = False
+
+        # Detectar cambios relevantes para resincronizar WhatsApp si ya fue publicado
+        debe_resincronizar_wa = False
+        if (
+            obj_previo is not None
+            and self.publicar_en_whatsapp
+            and (self.whatsapp_catalog_item_id or self.whatsapp_estado == 'PUBLICADO')
+        ):
+            campos_wa_cambiaron = (
+                obj_previo.nombre != self.nombre
+                or obj_previo.descripcion != self.descripcion
+                or obj_previo.precio != self.precio
+                or obj_previo.stock != self.stock
+                or obj_previo.disponible != self.disponible
+                or obj_previo.imagen != self.imagen
+            )
+            if campos_wa_cambiaron:
+                debe_resincronizar_wa = True
+
         super().save(*args, **kwargs)
+
+        self._wa_sync_dispatched = False
+        if debe_resincronizar_wa:
+            from django.db import transaction
+            from .services.meta_publisher import despachar_publicacion_paralela
+
+            self._wa_sync_dispatched = True
+            producto_id = self.pk
+            transaction.on_commit(
+                lambda: despachar_publicacion_paralela(
+                    producto_id, publicar_ig=False, publicar_wa=True
+                )
+            )
 
     class Meta:
         ordering = ['nombre']
@@ -504,7 +627,13 @@ class PedidoCatalogo(models.Model):
             try:
                 prod_id = int(item.get('producto_id'))
                 cantidad = int(item.get('cantidad', 1))
-                Producto.objects.filter(pk=prod_id).update(stock=models.F('stock') + cantidad)
+                prod = Producto.objects.filter(pk=prod_id).first()
+                if prod:
+                    estaba_agotado = prod.stock <= 0
+                    prod.stock = prod.stock + cantidad
+                    if estaba_agotado and prod.stock > 0:
+                        prod.disponible = True
+                    prod.save()
             except (ValueError, TypeError, KeyError) as e:
                 logger.error("Error al devolver unidades al stock del producto %s: %s", item.get('producto_id'), e)
 

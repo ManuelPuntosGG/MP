@@ -1,14 +1,17 @@
+import csv
 import decimal
 import json
 import logging
 
+from django.conf import settings
+from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Count, F, Prefetch, Sum
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from django.views.decorators.csrf import csrf_exempt
 
 from .forms import (
@@ -169,6 +172,7 @@ def finalizar_pedido_catalogo(request):
                 return JsonResponse({'success': False, 'error': 'Algunos productos no están disponibles o no existen.'}, status=400)
 
             # Validar stock y actualizar en memoria
+            productos_para_sync_wa = []
             for producto in productos_db:
                 cantidad = prod_cantidades[producto.pk]
                 if producto.stock < cantidad:
@@ -176,10 +180,17 @@ def finalizar_pedido_catalogo(request):
                         'success': False,
                         'error': f"Stock insuficiente para '{producto.nombre}'. Disponible: {producto.stock}."
                     }, status=400)
-                producto.stock = F('stock') - cantidad
+                nuevo_stock = producto.stock - cantidad
+                producto.stock = nuevo_stock
+                if nuevo_stock <= 0:
+                    producto.disponible = False
+                if producto.publicar_en_whatsapp and (
+                    producto.whatsapp_catalog_item_id or producto.whatsapp_estado == 'PUBLICADO'
+                ):
+                    productos_para_sync_wa.append(producto.pk)
             
-            # Guardar todos los cambios de stock en una sola consulta
-            Producto.objects.bulk_update(productos_db, ['stock'])
+            # Guardar todos los cambios de stock y disponibilidad en una sola consulta
+            Producto.objects.bulk_update(productos_db, ['stock', 'disponible'])
 
             pedido = PedidoCatalogo.objects.create(
                 usuario=request.user if request.user.is_authenticated else None,
@@ -188,6 +199,16 @@ def finalizar_pedido_catalogo(request):
                 total_usd=round(total, 2),
                 productos_json=json.dumps(productos),
             )
+
+            if productos_para_sync_wa:
+                from .services.meta_publisher import despachar_publicacion_paralela
+
+                for pid in productos_para_sync_wa:
+                    transaction.on_commit(
+                        lambda prod_id=pid: despachar_publicacion_paralela(
+                            prod_id, publicar_ig=False, publicar_wa=True
+                        )
+                    )
     except Exception as e:
         logger.error("Error al procesar el pedido de catálogo: %s", e)
         return JsonResponse({'success': False, 'error': 'Error interno al procesar el pedido'}, status=500)
@@ -230,7 +251,9 @@ def comprar_producto(request, producto_id):
                     'error': f"Stock insuficiente para '{producto.nombre}'. Producto agotado."
                 }, status=400)
 
-            producto.stock = F('stock') - 1
+            producto.stock = max(0, producto.stock - 1)
+            if producto.stock <= 0:
+                producto.disponible = False
             producto.save()
 
             item = _serializar_producto(producto)
@@ -718,3 +741,96 @@ def api_registrar_pago(request):
     except Exception as e:
         logger.error(f"Error al registrar pago: {e}")
         return JsonResponse({'error': str(e)}, status=500)
+
+
+# ==============================================================================
+# ADMIN IA & META CATALOG FEED (EXTRACCIÓN DE IMÁGENES + FEED DE RESPALDO)
+# ==============================================================================
+
+MAX_IMAGE_UPLOAD_BYTES = 12 * 1024 * 1024  # 12 MB
+
+
+@staff_member_required
+@require_POST
+def api_admin_extraer_producto_imagen(request):
+    """
+    Endpoint interno para Django Admin: recibe una imagen promocional de producto,
+    extrae título, subtítulo (descripción), precio y categoría sugerida con Gemini Vision
+    y devuelve también el caption fijo de MP Tech prellenado.
+    """
+    imagen_file = request.FILES.get('imagen')
+    if not imagen_file:
+        return JsonResponse(
+            {'success': False, 'error': 'Debes seleccionar una imagen primero.'},
+            status=400,
+        )
+
+    if imagen_file.size > MAX_IMAGE_UPLOAD_BYTES:
+        return JsonResponse(
+            {'success': False, 'error': 'La imagen supera el límite máximo de 12 MB.'},
+            status=400,
+        )
+
+    from .services.image_extractor import (
+        ImageExtractionError,
+        extraer_datos_producto_desde_imagen,
+    )
+
+    categorias = list(Categoria.objects.values('id', 'nombre').order_by('nombre'))
+    try:
+        datos = extraer_datos_producto_desde_imagen(
+            imagen_file.read(),
+            categorias=categorias,
+        )
+        return JsonResponse({'success': True, 'datos': datos})
+    except ImageExtractionError as exc:
+        return JsonResponse({'success': False, 'error': str(exc)}, status=400)
+    except Exception as exc:
+        logger.exception("Error inesperado extrayendo datos de imagen de producto: %s", exc)
+        return JsonResponse(
+            {'success': False, 'error': 'Error interno analizando la imagen.'},
+            status=500,
+        )
+
+
+@require_GET
+def api_meta_catalog_feed(request):
+    """
+    Feed CSV compatible con Meta Commerce Manager (WhatsApp Business Catalog).
+    Sirve como respaldo de reconciliación programada en Meta si se desea activar.
+    """
+    expected_token = getattr(settings, 'META_CATALOG_FEED_TOKEN', '').strip()
+    if expected_token and request.GET.get('token', '') != expected_token:
+        return HttpResponse('Unauthorized', status=401)
+
+    frontend_url = getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com').rstrip('/')
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = 'inline; filename="mp-tech-meta-catalog.csv"'
+
+    writer = csv.writer(response)
+    writer.writerow([
+        'id', 'title', 'description', 'availability', 'condition',
+        'price', 'link', 'image_link', 'brand', 'inventory', 'product_type',
+    ])
+
+    productos = Producto.objects.filter(
+        publicar_en_whatsapp=True
+    ).exclude(imagen='').exclude(imagen__isnull=True).select_related('categoria')
+
+    for p in productos:
+        disponible_real = bool(p.disponible and p.stock > 0)
+        writer.writerow([
+            p.whatsapp_retailer_id,
+            (p.nombre or '')[:150],
+            (p.descripcion or p.nombre or '')[:5000],
+            'in stock' if disponible_real else 'out of stock',
+            'new',
+            f"{p.precio:.2f} USD",
+            f"{frontend_url}/catalogo",
+            p.obtener_url_imagen_publica(),
+            'MP Tech',
+            max(0, int(p.stock or 0)),
+            p.categoria.nombre if p.categoria else '',
+        ])
+
+    return response

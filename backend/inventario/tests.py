@@ -1,3 +1,4 @@
+import decimal
 import io
 import json
 from PIL import Image
@@ -598,4 +599,211 @@ class TasaBcvEuroTest(TestCase):
             self.assertEqual(data['tasa_ves'], 1001.18)
             self.assertEqual(data['moneda'], 'EUR')
             self.assertEqual(data['fuente'], 'BCV Euro')
+
+
+class ImageExtractorTest(TestCase):
+    def setUp(self):
+        self.categoria = Categoria.objects.create(nombre="Audio y Auriculares")
+        self.staff_user = User.objects.create_user(
+            username='admin_ia', email='admin_ia@mptech.com', password='pass1234', is_staff=True
+        )
+        self.normal_user = User.objects.create_user(
+            username='cliente_ia', email='cliente_ia@mptech.com', password='pass1234', is_staff=False
+        )
+
+    def test_endpoint_y_cadena_de_respaldo(self):
+        from .services.image_extractor import _construir_endpoint_gemini, _modelos_a_intentar
+        with self.settings(GEMINI_API_ENDPOINT=''):
+            url = _construir_endpoint_gemini('gemini-3.5-flash-lite')
+            self.assertIn('generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite', url)
+        modelos = _modelos_a_intentar('gemini-3.5-flash-lite')
+        self.assertEqual(modelos[0], 'gemini-3.5-flash-lite')
+        self.assertGreaterEqual(len(modelos), 2)
+
+    @patch('inventario.services.image_extractor.requests.post')
+    def test_extraer_datos_producto_desde_imagen_exitoso(self, mock_post):
+        from .services.image_extractor import extraer_datos_producto_desde_imagen
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps({
+                                    "nombre": "Havit TW970 Gaming",
+                                    "descripcion": "Auriculares Gaming de Ultra Baja Latencia",
+                                    "precio": "25$",
+                                    "categoria_id": self.categoria.id,
+                                })
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        mock_post.return_value = mock_resp
+
+        with self.settings(GEMINI_API_KEY='AQ.fake-key', GEMINI_VISION_MODEL='gemini-2.5-flash', GEMINI_API_ENDPOINT=''):
+            datos = extraer_datos_producto_desde_imagen(
+                create_test_image().read(),
+                categorias=[{"id": self.categoria.id, "nombre": self.categoria.nombre}],
+            )
+
+        self.assertEqual(datos['nombre'], 'Havit TW970 Gaming')
+        self.assertEqual(datos['descripcion'], 'Auriculares Gaming de Ultra Baja Latencia')
+        self.assertEqual(datos['precio'], '25.00')
+        self.assertEqual(datos['categoria_id'], self.categoria.id)
+        self.assertIn('Havit TW970 Gaming ~ Precio $25', datos['caption_instagram'])
+        self.assertIn('@mp_tech_vzla', datos['caption_instagram'])
+
+    def test_endpoint_requiere_staff(self):
+        self.client.force_login(self.normal_user)
+        resp = self.client.post(
+            reverse('inventario:api_admin_extraer_producto_imagen'),
+            {'imagen': create_test_image()},
+        )
+        # staff_member_required redirige al login de admin (302)
+        self.assertEqual(resp.status_code, 302)
+
+    @patch('inventario.services.image_extractor.extraer_datos_producto_desde_imagen')
+    def test_endpoint_staff_devuelve_datos_extraidos(self, mock_extract):
+        mock_extract.return_value = {
+            'nombre': 'Havit TW970 Gaming',
+            'descripcion': 'Auriculares Gaming de Ultra Baja Latencia',
+            'precio': '25.00',
+            'categoria_id': self.categoria.id,
+            'caption_instagram': 'Havit TW970 Gaming ~ Precio $25',
+        }
+        self.client.force_login(self.staff_user)
+        resp = self.client.post(
+            reverse('inventario:api_admin_extraer_producto_imagen'),
+            {'imagen': create_test_image()},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body['success'])
+        self.assertEqual(body['datos']['nombre'], 'Havit TW970 Gaming')
+        self.assertEqual(body['datos']['precio'], '25.00')
+
+
+class MetaPublisherTest(TestCase):
+    def setUp(self):
+        self.categoria = Categoria.objects.create(nombre="Audio")
+        self.producto = Producto.objects.create(
+            categoria=self.categoria,
+            nombre="Havit TW970 Gaming",
+            descripcion="Auriculares Gaming de Ultra Baja Latencia",
+            precio=decimal.Decimal("25.00"),
+            stock=5,
+            imagen=create_test_image(),
+        )
+
+    def test_defaults_checkboxes_y_caption_fijo(self):
+        self.assertTrue(self.producto.publicar_en_instagram)
+        self.assertTrue(self.producto.publicar_en_whatsapp)
+        caption = self.producto.construir_caption_instagram()
+        self.assertTrue(caption.startswith("Havit TW970 Gaming ~ Precio $25\n"))
+        self.assertIn("Naguanagua, Tazajal", caption)
+
+    def test_publicar_paralelo_dry_run(self):
+        from .services.meta_publisher import publicar_producto_sincrono
+
+        with self.settings(SOCIAL_DRY_RUN=True):
+            res = publicar_producto_sincrono(self.producto.pk, publicar_ig=True, publicar_wa=True)
+
+        self.assertTrue(res['instagram']['ok'])
+        self.assertTrue(res['whatsapp']['ok'])
+        self.producto.refresh_from_db()
+        self.assertEqual(self.producto.instagram_estado, 'PUBLICADO')
+        self.assertEqual(self.producto.whatsapp_estado, 'PUBLICADO')
+        self.assertTrue(self.producto.instagram_media_id.startswith('dryrun-ig-'))
+        self.assertEqual(self.producto.whatsapp_catalog_item_id, f'mptech-{self.producto.pk}')
+
+    @patch('inventario.services.meta_publisher.requests.get')
+    @patch('inventario.services.meta_publisher.requests.post')
+    def test_instagram_flujo_dos_pasos_e_idempotencia(self, mock_post, mock_get):
+        from .services.meta_publisher import publicar_en_instagram
+
+        resp_container = MagicMock(status_code=200)
+        resp_container.json.return_value = {"id": "creation_123"}
+
+        resp_status = MagicMock(status_code=200)
+        resp_status.json.return_value = {"status_code": "FINISHED"}
+
+        resp_publish = MagicMock(status_code=200)
+        resp_publish.json.return_value = {"id": "ig_post_999"}
+
+        mock_post.side_effect = [resp_container, resp_publish]
+        mock_get.return_value = resp_status
+
+        with self.settings(
+            SOCIAL_DRY_RUN=False,
+            META_ACCESS_TOKEN='token-test',
+            INSTAGRAM_BUSINESS_ACCOUNT_ID='178414000001',
+            SITE_BASE_URL='https://mp-tech-backend.onrender.com',
+        ):
+            res1 = publicar_en_instagram(self.producto)
+            self.assertTrue(res1['ok'])
+            self.assertEqual(res1['media_id'], 'ig_post_999')
+
+            self.producto.refresh_from_db()
+            self.assertEqual(self.producto.instagram_estado, 'PUBLICADO')
+            self.assertEqual(self.producto.instagram_media_id, 'ig_post_999')
+
+            # Segunda llamada debe omitirse para evitar duplicados
+            res2 = publicar_en_instagram(self.producto)
+            self.assertTrue(res2['ok'])
+            self.assertTrue(res2.get('skipped'))
+            self.assertEqual(mock_post.call_count, 2)
+
+    @patch('inventario.services.meta_publisher.requests.post')
+    def test_whatsapp_catalog_sync_in_stock_y_out_of_stock(self, mock_post):
+        from .services.meta_publisher import sincronizar_en_whatsapp_catalog
+
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"handles": ["handle_1"], "validation_status": []}
+        mock_post.return_value = mock_resp
+
+        with self.settings(
+            SOCIAL_DRY_RUN=False,
+            META_ACCESS_TOKEN='token-test',
+            META_WHATSAPP_CATALOG_ID='cat_12345',
+            SITE_BASE_URL='https://mp-tech-backend.onrender.com',
+        ):
+            res = sincronizar_en_whatsapp_catalog(self.producto)
+            self.assertTrue(res['ok'])
+            sent_requests = json.loads(mock_post.call_args.kwargs['data']['requests'])
+            self.assertEqual(sent_requests[0]['data']['availability'], 'in stock')
+            self.assertEqual(sent_requests[0]['data']['inventory'], 5)
+            self.assertEqual(sent_requests[0]['data']['price'], '25.00 USD')
+
+            # Cuando el stock llega a 0 -> disponible=False y WhatsApp recibe out of stock / inventory=0
+            self.producto.stock = 0
+            with patch('inventario.services.meta_publisher.despachar_publicacion_paralela'):
+                self.producto.save()
+
+            self.producto.refresh_from_db()
+            self.assertFalse(self.producto.disponible)
+
+            res_agotado = sincronizar_en_whatsapp_catalog(self.producto)
+            self.assertTrue(res_agotado['ok'])
+            sent_agotado = json.loads(mock_post.call_args.kwargs['data']['requests'])
+            self.assertEqual(sent_agotado[0]['data']['availability'], 'out of stock')
+            self.assertEqual(sent_agotado[0]['data']['inventory'], 0)
+
+    def test_meta_catalog_csv_feed(self):
+        with self.settings(META_CATALOG_FEED_TOKEN='secreto123'):
+            resp_unauth = self.client.get(reverse('inventario:api_meta_catalog_feed'))
+            self.assertEqual(resp_unauth.status_code, 401)
+
+            resp_ok = self.client.get(reverse('inventario:api_meta_catalog_feed') + '?token=secreto123')
+            self.assertEqual(resp_ok.status_code, 200)
+            contenido = resp_ok.content.decode('utf-8')
+            self.assertIn('Havit TW970 Gaming', contenido)
+            self.assertIn('25.00 USD', contenido)
+            self.assertIn('in stock', contenido)
+
 

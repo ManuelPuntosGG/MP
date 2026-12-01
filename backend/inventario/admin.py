@@ -1,6 +1,6 @@
 import decimal
-from django.contrib import admin
-from django.db import models 
+from django.contrib import admin, messages
+from django.db import models, transaction
 from django.utils.html import format_html 
 from django.urls import reverse 
 from django.forms import Textarea 
@@ -44,10 +44,198 @@ class CategoriaAdmin(ModelAdmin):
     search_fields = ('nombre',)
 
 class ProductoAdmin(ModelAdmin):
-    list_display = ('nombre', 'categoria', 'precio', 'stock', 'disponible')
-    list_filter = ('categoria', 'disponible')
-    search_fields = ('nombre', 'descripcion')
+    list_display = (
+        'miniatura',
+        'nombre',
+        'categoria',
+        'precio',
+        'stock',
+        'disponible',
+        'instagram_badge',
+        'whatsapp_badge',
+    )
+    list_filter = ('categoria', 'disponible', 'instagram_estado', 'whatsapp_estado')
+    search_fields = ('nombre', 'descripcion', 'instagram_media_id', 'whatsapp_catalog_item_id')
     list_editable = ('precio', 'stock', 'disponible')
+    readonly_fields = (
+        'vista_previa',
+        'instagram_estado',
+        'instagram_media_id',
+        'instagram_publicado_en',
+        'instagram_error',
+        'whatsapp_estado',
+        'whatsapp_catalog_item_id',
+        'whatsapp_sincronizado_en',
+        'whatsapp_error',
+    )
+
+    fieldsets = (
+        ('📸 Imagen del Producto (Lectura Automática con IA)', {
+            'fields': ('imagen', 'vista_previa'),
+        }),
+        ('📦 Datos del Producto', {
+            'fields': (
+                ('nombre', 'categoria'),
+                ('precio', 'stock', 'disponible'),
+                'descripcion',
+            ),
+        }),
+        ('🚀 Publicación Paralela (Instagram y WhatsApp Business)', {
+            'fields': (
+                ('publicar_en_instagram', 'publicar_en_whatsapp'),
+                'caption_instagram',
+            ),
+        }),
+        ('📊 Estado de Sincronización en Redes', {
+            'fields': (
+                ('instagram_estado', 'instagram_media_id', 'instagram_publicado_en'),
+                'instagram_error',
+                ('whatsapp_estado', 'whatsapp_catalog_item_id', 'whatsapp_sincronizado_en'),
+                'whatsapp_error',
+            ),
+            'classes': ('collapse',),
+        }),
+    )
+
+    class Media:
+        css = {
+            'all': ('inventario/css/custom_admin.css',),
+        }
+        js = ('inventario/js/producto_ai_autofill.js',)
+
+    def _render_social_badge(self, estado, etiqueta):
+        color = 'info'
+        if estado == 'PUBLICADO':
+            color = 'success'
+        elif estado == 'PENDIENTE':
+            color = 'pending'
+        elif estado == 'ERROR':
+            color = 'danger'
+        return format_html('<span class="badge badge-{}">{}</span>', color, etiqueta)
+
+    @admin.display(description='Foto')
+    def miniatura(self, obj):
+        if obj.imagen:
+            return format_html(
+                '<img src="{}" style="width: 42px; height: 42px; object-fit: cover; border-radius: 8px; border: 1px solid #27272a;" />',
+                obj.imagen.url,
+            )
+        return '-'
+
+    @admin.display(description='Vista previa actual')
+    def vista_previa(self, obj):
+        if obj and obj.imagen:
+            return format_html(
+                '<a href="{0}" target="_blank"><img src="{0}" style="max-width: 220px; max-height: 220px; border-radius: 10px; border: 1px solid #27272a;" /></a>',
+                obj.imagen.url,
+            )
+        return 'Sin imagen guardada aún.'
+
+    @admin.display(description='Instagram')
+    def instagram_badge(self, obj):
+        return self._render_social_badge(obj.instagram_estado, obj.get_instagram_estado_display())
+
+    @admin.display(description='WhatsApp')
+    def whatsapp_badge(self, obj):
+        return self._render_social_badge(obj.whatsapp_estado, obj.get_whatsapp_estado_display())
+
+    def _encolar_publicacion(self, obj, publicar_ig=False, publicar_wa=False):
+        from .services.meta_publisher import despachar_publicacion_paralela
+
+        updates = {}
+        if publicar_ig:
+            updates['instagram_estado'] = 'PENDIENTE'
+            updates['instagram_error'] = ''
+        if publicar_wa:
+            updates['whatsapp_estado'] = 'PENDIENTE'
+            updates['whatsapp_error'] = ''
+
+        if not updates:
+            return
+
+        Producto.objects.filter(pk=obj.pk).update(**updates)
+        prod_id = obj.pk
+        transaction.on_commit(
+            lambda: despachar_publicacion_paralela(
+                prod_id,
+                publicar_ig=publicar_ig,
+                publicar_wa=publicar_wa,
+            )
+        )
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+
+        debe_ig = bool(obj.publicar_en_instagram and obj.imagen and not obj.instagram_media_id)
+        # Si Producto.save() ya despachó resync de WhatsApp por cambio de campos, no duplicar
+        wa_ya_despachado = getattr(obj, '_wa_sync_dispatched', False)
+        debe_wa = bool(
+            obj.publicar_en_whatsapp
+            and obj.imagen
+            and not wa_ya_despachado
+            and (not change or obj.whatsapp_estado in ('NO_PUBLICADO', 'ERROR'))
+        )
+
+        if debe_ig or debe_wa:
+            self._encolar_publicacion(obj, publicar_ig=debe_ig, publicar_wa=debe_wa)
+            canales = []
+            if debe_ig:
+                canales.append('Instagram')
+            if debe_wa:
+                canales.append('Catálogo de WhatsApp Business')
+            self.message_user(
+                request,
+                f"🚀 Publicación en paralelo iniciada para '{obj.nombre}' en: {', '.join(canales)}.",
+                level=messages.INFO,
+            )
+        elif (obj.publicar_en_instagram or obj.publicar_en_whatsapp) and not obj.imagen:
+            self.message_user(
+                request,
+                "⚠️ El producto se guardó sin imagen, por lo que no se publicó en Instagram ni WhatsApp.",
+                level=messages.WARNING,
+            )
+
+    @action(description='🚀 Publicar / Sincronizar en Instagram + WhatsApp')
+    def publicar_en_redes(self, request, queryset):
+        contador = 0
+        for prod in queryset:
+            if not prod.imagen:
+                continue
+            debe_ig = not bool(prod.instagram_media_id)
+            self._encolar_publicacion(prod, publicar_ig=debe_ig, publicar_wa=True)
+            contador += 1
+        self.message_user(
+            request,
+            f"🚀 Se encoló la publicación paralela para {contador} producto(s) con imagen.",
+        )
+
+    @action(description='📸 Publicar / Reintentar solo en Instagram')
+    def publicar_solo_instagram(self, request, queryset):
+        contador = 0
+        for prod in queryset:
+            if not prod.imagen or prod.instagram_media_id:
+                continue
+            self._encolar_publicacion(prod, publicar_ig=True, publicar_wa=False)
+            contador += 1
+        self.message_user(
+            request,
+            f"📸 Se encoló la publicación en Instagram para {contador} producto(s) pendientes.",
+        )
+
+    @action(description='💬 Sincronizar solo con Catálogo de WhatsApp')
+    def sincronizar_solo_whatsapp(self, request, queryset):
+        contador = 0
+        for prod in queryset:
+            if not prod.imagen:
+                continue
+            self._encolar_publicacion(prod, publicar_ig=False, publicar_wa=True)
+            contador += 1
+        self.message_user(
+            request,
+            f"💬 Se encoló la sincronización con Catálogo de WhatsApp para {contador} producto(s).",
+        )
+
+    actions = [publicar_en_redes, publicar_solo_instagram, sincronizar_solo_whatsapp]
 
 
 # =========================================================
