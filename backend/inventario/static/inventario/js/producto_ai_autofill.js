@@ -1,5 +1,6 @@
 /* ==========================================================================
    MP Tech Admin — Autocompletado inteligente de Producto desde Imagen (Gemini)
+   Dual Light/Dark + Accesible (role="status", aria-live="polite", aria-busy)
    ========================================================================== */
 (function () {
     'use strict';
@@ -69,56 +70,32 @@
         nombreInput.addEventListener('input', refrescarCaptionSiAuto);
         precioInput.addEventListener('input', refrescarCaptionSiAuto);
 
-        // Crear panel de asistencia IA debajo del input de imagen
+        // Crear panel dual Light/Dark debajo del input de imagen
         const panel = document.createElement('div');
         panel.id = 'mp-ai-extractor-panel';
-        panel.style.cssText = [
-            'margin-top: 12px',
-            'padding: 12px 14px',
-            'border-radius: 10px',
-            'border: 1px solid rgba(255, 45, 85, 0.35)',
-            'background: rgba(255, 45, 85, 0.06)',
-            'display: flex',
-            'flex-wrap: wrap',
-            'align-items: center',
-            'gap: 12px',
-        ].join(';');
+        panel.className = 'mp-ai-panel';
 
         const previewImg = document.createElement('img');
-        previewImg.alt = 'Vista previa local';
-        previewImg.style.cssText = [
-            'display: none',
-            'width: 68px',
-            'height: 68px',
-            'object-fit: cover',
-            'border-radius: 8px',
-            'border: 1px solid rgba(255, 45, 85, 0.4)',
-        ].join(';');
+        previewImg.alt = 'Vista previa de la imagen seleccionada';
+        previewImg.className = 'mp-ai-preview';
 
         const controlsWrap = document.createElement('div');
-        controlsWrap.style.cssText = 'display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 220px;';
+        controlsWrap.className = 'mp-ai-controls';
 
         const actionRow = document.createElement('div');
-        actionRow.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; gap: 10px;';
+        actionRow.className = 'mp-ai-row';
 
         const extractBtn = document.createElement('button');
         extractBtn.type = 'button';
-        extractBtn.textContent = '✨ Extraer datos de la imagen con IA';
-        extractBtn.style.cssText = [
-            'background: #ff2d55',
-            'color: #ffffff',
-            'border: none',
-            'border-radius: 8px',
-            'padding: 8px 14px',
-            'font-weight: 700',
-            'font-size: 0.82rem',
-            'cursor: pointer',
-            'transition: opacity 0.15s ease',
-        ].join(';');
+        extractBtn.className = 'mp-ai-btn';
+        extractBtn.setAttribute('aria-label', 'Extraer título, descripción y precio de la imagen con IA');
+        extractBtn.textContent = '✨ Extraer datos con IA';
 
         const statusBadge = document.createElement('span');
-        statusBadge.style.cssText = 'font-size: 0.8rem; color: #a1a1aa;';
-        statusBadge.textContent = 'Sube una imagen promocional y se leerán título, descripción y precio automáticamente.';
+        statusBadge.className = 'mp-ai-status';
+        statusBadge.setAttribute('role', 'status');
+        statusBadge.setAttribute('aria-live', 'polite');
+        statusBadge.textContent = 'Sube una imagen promocional y se completarán título, descripción y precio automáticamente.';
 
         actionRow.appendChild(extractBtn);
         actionRow.appendChild(statusBadge);
@@ -127,7 +104,6 @@
         panel.appendChild(previewImg);
         panel.appendChild(controlsWrap);
 
-        // Insertar el panel justo después del contenedor del campo de archivo
         const fieldContainer = imagenInput.closest('.field-imagen') || imagenInput.parentElement;
         if (fieldContainer) {
             fieldContainer.appendChild(panel);
@@ -135,23 +111,14 @@
 
         function setStatus(texto, tipo) {
             statusBadge.textContent = texto;
-            if (tipo === 'success') {
-                statusBadge.style.color = '#34d399';
-            } else if (tipo === 'error') {
-                statusBadge.style.color = '#f87171';
-            } else if (tipo === 'loading') {
-                statusBadge.style.color = '#fbbf24';
-            } else {
-                statusBadge.style.color = '#a1a1aa';
-            }
+            statusBadge.dataset.state = tipo || 'idle';
         }
 
         function highlightField(el) {
             if (!el) return;
-            const prevOutline = el.style.boxShadow;
-            el.style.boxShadow = '0 0 0 3px rgba(16, 185, 129, 0.45)';
+            el.classList.add('mp-field-highlight');
             setTimeout(function () {
-                el.style.boxShadow = prevOutline;
+                el.classList.remove('mp-field-highlight');
             }, 1800);
         }
 
@@ -163,8 +130,8 @@
             }
 
             extractBtn.disabled = true;
-            extractBtn.style.opacity = '0.65';
-            setStatus('⏳ Analizando imagen con Gemini Vision...', 'loading');
+            extractBtn.setAttribute('aria-busy', 'true');
+            setStatus('Analizando imagen con Gemini Vision...', 'loading');
 
             const formData = new FormData();
             formData.append('imagen', file);
@@ -223,24 +190,23 @@
 
                 if (camposLlenados.length > 0) {
                     setStatus(
-                        `✅ Autocompletado: ${camposLlenados.join(', ')}. Verifica stock y guarda.`,
+                        `Autocompletado: ${camposLlenados.join(', ')}. Verifica stock y guarda.`,
                         'success'
                     );
                 } else {
                     setStatus(
-                        'ℹ️ Lectura completada (los campos ya tenían valores; pulsa el botón para sobrescribir).',
-                        'info'
+                        'Lectura completada (los campos ya tenían valores; pulsa el botón para sobrescribir).',
+                        'idle'
                     );
                 }
             } catch (err) {
-                setStatus(`❌ ${err.message}`, 'error');
+                setStatus(err.message, 'error');
             } finally {
                 extractBtn.disabled = false;
-                extractBtn.style.opacity = '1';
+                extractBtn.removeAttribute('aria-busy');
             }
         }
 
-        // Vista previa + extracción automática al seleccionar una imagen nueva
         imagenInput.addEventListener('change', function () {
             const file = imagenInput.files && imagenInput.files[0];
             if (!file) {
@@ -254,11 +220,9 @@
             };
             reader.readAsDataURL(file);
 
-            // Al subir imagen en un producto nuevo (o campos vacíos), extraer automáticamente
             ejecutarExtraccion(false);
         });
 
-        // Al pulsar el botón manualmente, siempre permite re-extraer y sobrescribir
         extractBtn.addEventListener('click', function () {
             ejecutarExtraccion(true);
         });

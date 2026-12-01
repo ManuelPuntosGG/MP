@@ -1,459 +1,221 @@
-/* ============================================================
-   MP Tech Admin — Complemento estético para django-unfold
-   ============================================================ */
+/* ==========================================================================
+   MP Tech Admin — Extensiones quirúrgicas para django-unfold 0.99+
+   Compatible con Modo Claro y Modo Oscuro · Principios baseline-ui & a11y
+   ========================================================================== */
 
-:root {
-    --mp-bg: #050508;
-    --mp-card: #111218;
-    --mp-header-bg: #14161f;
-    --mp-border: #1e2029;
-    --mp-input-bg: #14161f;
-    --mp-input-border: #1e2029;
-    --mp-text: #f4f4f5;
-    --mp-muted: #a1a1aa;
-    --mp-accent: #ff2d55;
-    --mp-accent-hover: #ff003c;
-    --mp-success: #10b981;
-    --mp-danger: #ef4444;
-    --mp-shadow: 0 4px 16px rgba(0,0,0,0.7);
+/* 1. Alineación numérica precisa en montos, precios, stock y KPIs */
+.mp-num,
+td.field-precio,
+td.field-precio_formateado,
+td.field-stock,
+td.field-total_usd,
+td.field-monto_usd,
+td.field-pago_inicial_usd,
+td.field-saldo_pendiente_usd {
+    font-variant-numeric: tabular-nums;
 }
 
-body {
-    background: var(--mp-bg);
+/* 2. Anillos de foco accesibles (WCAG AA) */
+.mp-focusable:focus-visible,
+.mp-ai-btn:focus-visible,
+.mp-action-pill:focus-visible {
+    outline: 2px solid var(--color-primary-500, #f43f5e);
+    outline-offset: 2px;
 }
 
-/* Tarjetas de formulario */
-#content-main .module,
-#content-main fieldset.module {
-    background: var(--mp-card);
-    border: 1px solid var(--mp-border);
-    border-radius: 10px;
-    box-shadow: var(--mp-shadow);
-    overflow: hidden;
-    margin-bottom: 2rem;
-    transition: box-shadow 0.3s ease, border-color 0.3s ease, transform 0.3s ease;
+/* 3. Panel de Extracción con IA (Gemini Vision) — Dual Light / Dark */
+.mp-ai-panel {
+    margin-top: 0.75rem;
+    padding: 0.85rem 1rem;
+    border-radius: 0.5rem;
+    border: 1px solid rgba(225, 29, 72, 0.25);
+    background-color: rgba(255, 241, 242, 0.75);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem;
 }
 
-#content-main .module:hover,
-#content-main fieldset.module:hover {
-    box-shadow: 0 4px 20px rgba(255, 45, 85, 0.12);
-    border-color: rgba(255, 45, 85, 0.3);
+.dark .mp-ai-panel {
+    border-color: rgba(244, 63, 94, 0.35);
+    background-color: rgba(244, 63, 94, 0.08);
 }
 
-#content-main .module h2,
-#content-main fieldset.module h2 {
-    background: var(--mp-header-bg);
-    color: var(--mp-text);
-    font-size: 0.8rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 0.85rem 1.5rem;
-    margin: 0;
-    border-bottom: 2px solid var(--mp-accent);
-    width: 100%;
+.mp-ai-preview {
+    display: none;
+    width: 64px;
+    height: 64px;
+    object-fit: cover;
+    border-radius: 0.5rem;
+    border: 1px solid rgba(225, 29, 72, 0.3);
+    flex-shrink: 0;
 }
 
-#content-main fieldset .form-row {
-    padding: 0.75rem 1.5rem;
+.mp-ai-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    flex: 1;
+    min-width: 220px;
 }
 
-#content-main fieldset .form-row:first-of-type {
-    padding-top: 1.25rem;
+.mp-ai-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
 }
 
-#content-main fieldset .form-row:last-of-type {
-    padding-bottom: 1.25rem;
-}
-
-/* Inputs, selects, textareas */
-input[type="text"],
-input[type="number"],
-input[type="email"],
-input[type="url"],
-select,
-textarea,
-.vTextField,
-.vLargeTextField {
-    background: var(--mp-input-bg);
-    border: 1px solid var(--mp-input-border);
-    color: var(--mp-text);
-    border-radius: 6px;
-    padding: 0.5rem 0.75rem;
-    transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-input[type="text"]:focus,
-input[type="number"]:focus,
-input[type="email"]:focus,
-input[type="url"]:focus,
-select:focus,
-textarea:focus,
-.vTextField:focus,
-.vLargeTextField:focus {
-    border-color: var(--mp-accent);
-    box-shadow: 0 0 0 3px rgba(255, 45, 85, 0.15);
-    background: var(--mp-input-bg);
-}
-
-/* Inlines (avances, presupuestos) */
-.inline-group,
-.inline-related {
-    background: var(--mp-card);
-    border: 1px solid var(--mp-border);
-    border-radius: 10px;
-    padding: 1.25rem;
-    margin: 1rem 0;
-}
-
-.inline-group h2 {
-    background: transparent;
-    color: var(--mp-accent);
-    font-size: 0.8rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 0 0 0.75rem 0;
-    margin: 0 0 1rem 0;
-    border-bottom: 1px solid var(--mp-input-border);
-}
-
-/* Tablas dentro de inlines */
-.inline-group table tbody tr {
-    background: transparent;
-}
-
-.inline-group table tbody td {
-    padding: 0.6rem 0.5rem;
-    border-bottom: 1px solid var(--mp-input-border);
-    vertical-align: middle;
-}
-
-/* Botones */
-.button,
-input[type="submit"],
-.submit-row input {
-    background: var(--mp-accent);
-    color: #fff;
+.mp-ai-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    background-color: var(--color-primary-600, #e11d48);
+    color: #ffffff;
     border: none;
-    border-radius: 6px;
-    padding: 0.5rem 1.2rem;
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.9rem;
     font-weight: 600;
-    font-size: 0.85rem;
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
     cursor: pointer;
-    transition: background 0.15s;
+    transition: background-color 0.15s ease, opacity 0.15s ease;
 }
 
-.button:hover,
-input[type="submit"]:hover,
-.submit-row input:hover {
-    background: var(--mp-accent-hover);
+.mp-ai-btn:hover:not(:disabled) {
+    background-color: var(--color-primary-700, #be123c);
 }
 
-.button.default,
-input[type="submit"].default,
-.submit-row input.default {
-    background: var(--mp-accent);
-    font-weight: 700;
+.mp-ai-btn:disabled {
+    opacity: 0.65;
+    cursor: wait;
 }
 
-.submit-row {
-    background: var(--mp-card);
-    border: 1px solid var(--mp-border);
-    border-radius: 10px;
-    padding: 1rem 1.5rem;
-    margin-top: 1.5rem;
+.mp-ai-status {
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    color: #52525b;
 }
 
-/* Enlaces */
-a:link,
-a:visited {
-    color: var(--mp-accent);
+.dark .mp-ai-status {
+    color: #a1a1aa;
 }
 
-/* Fila de resultado en changelist */
-#changelist table tbody tr {
-    background: var(--mp-card);
+.mp-ai-status[data-state="success"] {
+    color: #047857;
+    font-weight: 500;
+}
+.dark .mp-ai-status[data-state="success"] {
+    color: #34d399;
 }
 
-#changelist table tbody tr:hover {
-    background: #181922;
+.mp-ai-status[data-state="error"] {
+    color: #b91c1c;
+    font-weight: 500;
+}
+.dark .mp-ai-status[data-state="error"] {
+    color: #f87171;
 }
 
-#changelist table tbody td,
-#changelist table thead th {
-    padding: 0.65rem 0.75rem;
-    border-bottom: 1px solid var(--mp-input-border);
-    vertical-align: middle;
+.mp-ai-status[data-state="loading"] {
+    color: #b45309;
+    font-weight: 500;
+}
+.dark .mp-ai-status[data-state="loading"] {
+    color: #fbbf24;
 }
 
-#changelist table thead th {
-    background: var(--mp-header-bg);
-    color: var(--mp-muted);
+.mp-field-highlight {
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.45) !important;
+    transition: box-shadow 0.2s ease;
+}
+
+/* 4. Botones de acción rápida en filas (WhatsApp / Ticket) */
+.mp-action-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.3rem 0.65rem;
+    border-radius: 0.375rem;
     font-size: 0.75rem;
-    font-weight: 700;
+    font-weight: 600;
+    line-height: 1rem;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.mp-action-pill:hover {
+    opacity: 0.9;
+}
+
+.mp-action-pill--whatsapp {
+    background-color: #15803d;
+    color: #ffffff !important;
+}
+
+.mp-action-pill--ticket {
+    background-color: var(--color-primary-600, #e11d48);
+    color: #ffffff !important;
+}
+
+/* 5. Tabla legible de resumen de productos (Pedidos de Catálogo e Importación) */
+.mp-products-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border-radius: 0.5rem;
+    border: 1px solid #e4e4e7;
+}
+
+.dark .mp-products-wrap {
+    border-color: #27272a;
+}
+
+.mp-products-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+}
+
+.mp-products-table th {
+    text-align: left;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.7rem;
+    font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    border-bottom: 2px solid var(--mp-border);
+    background-color: #f4f4f5;
+    color: #52525b;
+    border-bottom: 1px solid #e4e4e7;
 }
 
-/* Barra de filtros */
-#changelist #toolbar {
-    background: var(--mp-card);
-    border: 1px solid var(--mp-border);
-    border-radius: 10px;
-    padding: 0.75rem 1rem;
-    margin-bottom: 1.5rem;
+.dark .mp-products-table th {
+    background-color: rgba(255, 255, 255, 0.04);
+    color: #a1a1aa;
+    border-bottom-color: #27272a;
 }
 
-#changelist-filter {
-    background: var(--mp-card);
-    border: 1px solid var(--mp-border);
-    border-radius: 10px;
-    padding: 1rem;
+.mp-products-table td {
+    padding: 0.55rem 0.75rem;
+    border-bottom: 1px solid #f4f4f5;
+    vertical-align: middle;
 }
 
-#changelist-filter h2 {
-    background: var(--mp-header-bg);
-    color: var(--mp-text);
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 0.6rem 1rem;
-    margin: -1rem -1rem 0.75rem -1rem;
-    border-radius: 10px 10px 0 0;
-    border-bottom: 2px solid var(--mp-accent);
+.dark .mp-products-table td {
+    border-bottom-color: rgba(255, 255, 255, 0.05);
 }
 
-#changelist-filter li {
-    border-bottom: 1px solid var(--mp-input-border);
-    padding: 0.4rem 0;
+.mp-products-table tr:last-child td {
+    border-bottom: none;
 }
 
-#changelist-filter a {
-    color: var(--mp-muted);
-    font-size: 0.85rem;
-}
-
-#changelist-filter li.selected a {
-    color: var(--mp-accent);
-    font-weight: 700;
-}
-
-/* Paginación */
-.paginator {
-    background: var(--mp-card);
-    border: 1px solid var(--mp-border);
-    border-radius: 10px;
-    padding: 0.75rem 1rem;
-    margin-top: 1.5rem;
-    color: var(--mp-muted);
-}
-
-.paginator a {
-    background: var(--mp-input-bg);
-    color: var(--mp-text);
-    border: 1px solid var(--mp-input-border);
-    border-radius: 5px;
-    padding: 0.35rem 0.7rem;
-    margin: 0 2px;
-    text-decoration: none;
-}
-
-.paginator a:hover {
-    background: var(--mp-accent);
-    border-color: var(--mp-accent);
-    color: #fff;
-}
-
-.paginator .this-page {
-    background: var(--mp-accent);
-    color: #fff;
-    border-radius: 5px;
-    padding: 0.35rem 0.7rem;
-    margin: 0 2px;
-    font-weight: 700;
-}
-
-/* Navegación superior */
-#header {
-    background: var(--mp-card);
-    border-bottom: 2px solid var(--mp-accent);
-}
-
-/* Dashboard */
-.dashboard .module table th {
-    color: var(--mp-text);
-}
-
-.dashboard .module table td {
-    border-bottom: 1px solid var(--mp-input-border);
-}
-
-/* Mensajes de éxito/error/aviso */
-.success {
-    background: rgba(16, 185, 129, 0.1);
-    color: var(--mp-success);
-    border: 1px solid rgba(16, 185, 129, 0.2);
-    border-radius: 6px;
-}
-
-.warning {
-    background: rgba(245, 158, 11, 0.1);
-    color: #f59e0b;
-    border: 1px solid rgba(245, 158, 11, 0.2);
-    border-radius: 6px;
-}
-
-.error {
-    background: rgba(239, 68, 68, 0.1);
-    color: var(--mp-danger);
-    border: 1px solid rgba(239, 68, 68, 0.2);
-    border-radius: 6px;
-}
-
-.errornote {
-    background: rgba(239, 68, 68, 0.1);
-    color: var(--mp-danger);
-    border: 1px solid rgba(239, 68, 68, 0.2);
-    border-radius: 6px;
-    padding: 0.6rem 1rem;
-}
-
-/* Badges de Estados */
-.badge {
-    display: inline-block;
-    padding: 0.35em 0.65em;
-    font-size: 0.75rem;
-    font-weight: 700;
-    line-height: 1;
-    text-align: center;
-    white-space: nowrap;
-    vertical-align: baseline;
-    border-radius: 0.375rem;
-    border: 1px solid transparent;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-
-.badge-pending {
-    background-color: rgba(245, 158, 11, 0.1);
-    color: #fbbf24;
-    border-color: rgba(245, 158, 11, 0.2);
-}
-
-.badge-success {
-    background-color: rgba(16, 185, 129, 0.1);
-    color: #34d399;
-    border-color: rgba(16, 185, 129, 0.2);
-}
-
-.badge-danger {
-    background-color: rgba(239, 68, 68, 0.1);
-    color: #f87171;
-    border-color: rgba(239, 68, 68, 0.2);
-}
-
-.badge-info {
-    background-color: rgba(59, 130, 246, 0.1);
-    color: #60a5fa;
-    border-color: rgba(59, 130, 246, 0.2);
-}
-
-.badge-purple {
-    background-color: rgba(168, 85, 247, 0.1);
-    color: #c084fc;
-    border-color: rgba(168, 85, 247, 0.2);
-}
-
-/* ============================================================
-   📱 VISTA MÓVIL — Tabla convertida en tarjetas apiladas
-   ============================================================ */
-@media (max-width: 1024px) {
-    table#result_list tbody tr {
-        display: block;
-        background: var(--mp-card);
-        border: 1px solid var(--mp-border);
-        border-radius: 10px;
-        margin-bottom: 1rem;
-        padding: 0.75rem 1rem;
-    }
-
-    table#result_list tbody tr td {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 0.65rem 0;
-        border-bottom: 1px dashed var(--mp-input-border);
-        text-align: right;
-    }
-
-    table#result_list tbody tr td::before {
-        content: attr(data-label);
-        float: left;
-        font-weight: 700;
-        text-transform: uppercase;
-        font-size: 0.7rem;
-        color: var(--mp-muted);
-        letter-spacing: 0.05em;
-        margin-right: 1rem;
-    }
-
-    table#result_list tbody tr td:last-child {
-        border-bottom: none;
-    }
-
-    table#result_list tbody tr:hover {
-        background: var(--mp-card);
-    }
-
-    #changelist .actions {
-        flex-direction: column;
-        gap: 0.5rem;
-    }
-
-    #changelist .actions select,
-    #changelist .actions .button {
-        width: 100%;
-    }
-
-    #changelist-filter {
-        margin-top: 1rem;
-    }
-
-    .submit-row {
-        flex-direction: column;
-        gap: 0.5rem;
-    }
-
-    .submit-row input {
-        width: 100%;
-    }
-
-    .inline-group,
-    .inline-related {
-        margin: 0.75rem 0;
-        padding: 0.75rem;
-    }
-
-    .form-row {
-        flex-direction: column;
-        gap: 0.35rem;
-    }
-
-    .form-row .form-label {
-        width: 100%;
-    }
-
-    .form-row .form-field {
-        width: 100%;
-    }
-
-    input[type="text"],
-    input[type="number"],
-    select,
-    textarea {
-        width: 100%;
+/* 6. Respeto a preferencia de movimiento reducido */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
     }
 }

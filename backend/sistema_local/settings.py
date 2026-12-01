@@ -81,7 +81,7 @@ ROOT_URLCONF = 'sistema_local.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'inventario' / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -207,32 +207,174 @@ if not DEBUG:
 
 
 # ==============================================================================
-# 🎨 CONFIGURACIÓN AVANZADA DE DJANGO UNFOLD (ESTÉTICA MP TECH)
+# 🎨 CONFIGURACIÓN AVANZADA DE DJANGO UNFOLD (ESTÉTICA MP TECH + UI-SKILLS)
 # ==============================================================================
+from django.templatetags.static import static as _static_url
+from django.urls import reverse_lazy as _reverse_lazy
+
 UNFOLD = {
-    "SITE_HEADER": "MP Tech • Panel de Control",
-    "SITE_TITLE": "MP Tech Taller",
-    "INDEX_TITLE": "Gestión Interna de Reparaciones",
-    "SITE_SYMBOL": "🔧", # Icono de la pestaña del navegador
-    "SHOW_HISTORY": True, # Muestra historial de cambios rápidos
-    "SHOW_VIEW_ON_SITE": True, # Enlace rápido para ver el producto en el catálogo
-    
-    # Paleta de colores para botones y acentos (Usamos rosa/rojo cyber-tech)
+    "SITE_HEADER": "MP Tech",
+    "SITE_SUBHEADER": "Panel Operativo · Tienda y Taller",
+    "SITE_TITLE": "MP Tech Admin",
+    "INDEX_TITLE": "Centro de Operaciones",
+    "SITE_URL": FRONTEND_URL,
+    "SITE_SYMBOL": "memory",
+    "SHOW_HISTORY": True,
+    "SHOW_VIEW_ON_SITE": True,
+    "SHOW_BACK_BUTTON": True,
+    "DASHBOARD_CALLBACK": "inventario.admin_config.dashboard_callback",
+    "ENVIRONMENT": "inventario.admin_config.environment_callback",
+    "STYLES": [
+        lambda request: _static_url("inventario/css/custom_admin.css"),
+    ],
+    # Paleta primaria Rose/Cyber-Tech en formato CSS válido para Tailwind v4 (Unfold 0.99+)
     "COLORS": {
         "primary": {
-            "50": "255, 241, 242",
-            "100": "255, 228, 230",
-            "200": "254, 205, 211",
-            "300": "253, 164, 175",
-            "400": "251, 113, 133",
-            "500": "244, 63, 94",
-            "600": "225, 29, 72",
-            "700": "190, 24, 74",
-            "800": "159, 18, 57",
-            "900": "136, 19, 55",
-            "950": "76, 5, 25",
+            "50": "rgb(255 241 242)",
+            "100": "rgb(255 228 230)",
+            "200": "rgb(254 205 211)",
+            "300": "rgb(253 164 175)",
+            "400": "rgb(251 113 133)",
+            "500": "rgb(244 63 94)",
+            "600": "rgb(225 29 72)",
+            "700": "rgb(190 24 74)",
+            "800": "rgb(159 18 57)",
+            "900": "rgb(136 19 55)",
+            "950": "rgb(76 5 25)",
         },
     },
+    # Paleta de comandos rápida (Ctrl+K)
+    "COMMAND": {
+        "search_models": True,
+        "show_history": True,
+    },
+    # Navegación lateral agrupada por flujo operativo con badges en vivo
+    "SIDEBAR": {
+        "show_search": True,
+        "show_all_applications": False,
+        "navigation": [
+            {
+                "title": "General",
+                "separator": False,
+                "collapsible": False,
+                "items": [
+                    {
+                        "title": "Dashboard",
+                        "icon": "dashboard",
+                        "link": _reverse_lazy("admin:index"),
+                    },
+                ],
+            },
+            {
+                "title": "Tienda y Redes",
+                "separator": True,
+                "collapsible": False,
+                "items": [
+                    {
+                        "title": "Productos",
+                        "icon": "inventory_2",
+                        "link": _reverse_lazy("admin:inventario_producto_changelist"),
+                        "badge": "inventario.admin_config.badge_productos_alerta",
+                    },
+                    {
+                        "title": "Categorías",
+                        "icon": "category",
+                        "link": _reverse_lazy("admin:inventario_categoria_changelist"),
+                    },
+                    {
+                        "title": "Pedidos de Catálogo",
+                        "icon": "shopping_bag",
+                        "link": _reverse_lazy("admin:inventario_pedidocatalogo_changelist"),
+                        "badge": "inventario.admin_config.badge_pedidos_catalogo_pendientes",
+                    },
+                ],
+            },
+            {
+                "title": "Taller Técnico",
+                "separator": True,
+                "collapsible": False,
+                "items": [
+                    {
+                        "title": "Órdenes de Servicio",
+                        "icon": "build",
+                        "link": _reverse_lazy("admin:inventario_ordenservicio_changelist"),
+                        "badge": "inventario.admin_config.badge_reparaciones_activas",
+                    },
+                ],
+            },
+            {
+                "title": "Importaciones y Finanzas",
+                "separator": True,
+                "collapsible": False,
+                "items": [
+                    {
+                        "title": "Importaciones",
+                        "icon": "flight_takeoff",
+                        "link": _reverse_lazy("admin:inventario_pedidoimportacion_changelist"),
+                        "badge": "inventario.admin_config.badge_importaciones_activas",
+                    },
+                    {
+                        "title": "Pagos",
+                        "icon": "payments",
+                        "link": _reverse_lazy("admin:inventario_pago_changelist"),
+                        "badge": "inventario.admin_config.badge_pagos_pendientes",
+                    },
+                ],
+            },
+            {
+                "title": "Clientes y Accesos",
+                "separator": True,
+                "collapsible": False,
+                "items": [
+                    {
+                        "title": "Usuarios y Perfiles",
+                        "icon": "group",
+                        "link": _reverse_lazy("admin:auth_user_changelist"),
+                    },
+                ],
+            },
+        ],
+    },
+    # Pestañas contextuales para saltar en 1 clic entre modelos relacionados
+    "TABS": [
+        {
+            "models": [
+                "inventario.producto",
+                "inventario.categoria",
+            ],
+            "items": [
+                {
+                    "title": "Productos",
+                    "link": _reverse_lazy("admin:inventario_producto_changelist"),
+                },
+                {
+                    "title": "Categorías",
+                    "link": _reverse_lazy("admin:inventario_categoria_changelist"),
+                },
+            ],
+        },
+        {
+            "models": [
+                "inventario.pedidocatalogo",
+                "inventario.pedidoimportacion",
+                "inventario.pago",
+            ],
+            "items": [
+                {
+                    "title": "Pedidos de Catálogo",
+                    "link": _reverse_lazy("admin:inventario_pedidocatalogo_changelist"),
+                },
+                {
+                    "title": "Importaciones",
+                    "link": _reverse_lazy("admin:inventario_pedidoimportacion_changelist"),
+                },
+                {
+                    "title": "Pagos",
+                    "link": _reverse_lazy("admin:inventario_pago_changelist"),
+                },
+            ],
+        },
+    ],
 }
 
 # ==============================================================================

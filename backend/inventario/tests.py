@@ -809,3 +809,141 @@ class MetaPublisherTest(TestCase):
             self.assertIn('in stock', contenido)
 
 
+class AdminUIRedesignTest(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+        self.superuser = User.objects.create_superuser(
+            username='admin_ui', email='admin_ui@mptech.com', password='adminpassword123'
+        )
+        self.cliente = User.objects.create_user(
+            username='cliente_ui', email='cliente_ui@mptech.com', password='userpassword123'
+        )
+        UserProfile.objects.create(
+            usuario=self.cliente,
+            nombre_completo='Ana Torres',
+            telefono='04241112233',
+            direccion='Naguanagua',
+        )
+        self.categoria = Categoria.objects.create(nombre='Audio', descripcion='Audífonos')
+        self.producto = Producto.objects.create(
+            categoria=self.categoria,
+            nombre='Havit TW970 Gaming',
+            descripcion='Auriculares Gaming',
+            precio=decimal.Decimal('25.00'),
+            stock=2,
+            instagram_estado='ERROR',
+            whatsapp_estado='PUBLICADO',
+        )
+        self.orden = OrdenServicio.objects.create(
+            usuario=self.cliente,
+            cliente_nombre='Ana Torres',
+            cliente_telefono='04241112233',
+            equipo='RTX 3070',
+            falla_reportada='Sin video',
+            estado='DIAGNOSTICO',
+        )
+        self.pedido_cat = PedidoCatalogo.objects.create(
+            usuario=self.cliente,
+            cliente_nombre='Ana Torres',
+            cliente_telefono='04241112233',
+            total_usd=decimal.Decimal('50.00'),
+            productos_json=json.dumps([
+                {'producto_id': self.producto.pk, 'nombre': 'Havit TW970 Gaming', 'cantidad': 2, 'precio': 25.00}
+            ]),
+        )
+        self.pedido_imp = PedidoImportacion.objects.create(
+            usuario=self.cliente,
+            cliente_nombre='Ana Torres',
+            cliente_telefono='04241112233',
+            total_usd=decimal.Decimal('120.00'),
+            tasa_confirmacion=decimal.Decimal('1000.00'),
+            productos_json=json.dumps([
+                {'tienda': 'Amazon', 'url': 'https://amazon.com/dp/B001', 'peso': 2, 'precio': 100.00}
+            ]),
+        )
+        from .models import Pago
+        self.pago = Pago.objects.create(
+            orden_servicio=self.orden,
+            monto_usd=decimal.Decimal('40.00'),
+            metodo='PAGO_MOVIL',
+            referencia='998877',
+            concepto='Abono diagnóstico',
+            estado='PENDIENTE',
+        )
+        self.client.force_login(self.superuser)
+
+    @patch('inventario.utils.obtener_tasa_bcv_euro', return_value=1001.18)
+    def test_admin_index_dashboard_renders_kpis_and_inboxes(self, _mock_tasa):
+        resp = self.client.get(reverse('admin:index'))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertIn('Centro de Operaciones · MP Tech', html)
+        self.assertIn('Pagos por Verificar', html)
+        self.assertIn('Taller Activo', html)
+        self.assertIn('Nuevo Producto (IA)', html)
+        self.assertIn(self.orden.codigo_rastreo, html)
+        self.assertIn('998877', html)
+
+    def test_dashboard_route_redirects_to_admin_index(self):
+        resp = self.client.get(reverse('inventario:dashboard'))
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.url, reverse('admin:index'))
+
+    def test_all_admin_changelists_and_changeforms_render_200(self):
+        rutas = [
+            reverse('admin:inventario_producto_changelist'),
+            reverse('admin:inventario_producto_changelist') + '?nivel_stock=stock_bajo',
+            reverse('admin:inventario_producto_changelist') + '?estado_redes=con_error',
+            reverse('admin:inventario_producto_change', args=[self.producto.pk]),
+            reverse('admin:inventario_categoria_changelist'),
+            reverse('admin:inventario_ordenservicio_changelist'),
+            reverse('admin:inventario_ordenservicio_change', args=[self.orden.pk]),
+            reverse('admin:inventario_pedidocatalogo_changelist'),
+            reverse('admin:inventario_pedidocatalogo_change', args=[self.pedido_cat.pk]),
+            reverse('admin:inventario_pedidoimportacion_changelist'),
+            reverse('admin:inventario_pedidoimportacion_change', args=[self.pedido_imp.pk]),
+            reverse('admin:inventario_pago_changelist'),
+            reverse('admin:inventario_pago_change', args=[self.pago.pk]),
+            reverse('admin:auth_user_changelist'),
+            reverse('admin:auth_user_change', args=[self.cliente.pk]),
+        ]
+        for ruta in rutas:
+            resp = self.client.get(ruta)
+            self.assertEqual(resp.status_code, 200, f"Fallo al renderizar {ruta}")
+
+    def test_pedidos_resumen_productos_y_pago_link_clicable(self):
+        resp_cat = self.client.get(reverse('admin:inventario_pedidocatalogo_change', args=[self.pedido_cat.pk]))
+        html_cat = resp_cat.content.decode('utf-8')
+        self.assertIn('mp-products-table', html_cat)
+        self.assertIn('Havit TW970 Gaming', html_cat)
+        self.assertIn('$50.00', html_cat)
+
+        resp_imp = self.client.get(reverse('admin:inventario_pedidoimportacion_change', args=[self.pedido_imp.pk]))
+        html_imp = resp_imp.content.decode('utf-8')
+        self.assertIn('Amazon', html_imp)
+        self.assertIn('2 lbs', html_imp)
+
+        resp_pagos = self.client.get(reverse('admin:inventario_pago_changelist'))
+        html_pagos = resp_pagos.content.decode('utf-8')
+        expected_orden_url = reverse('admin:inventario_ordenservicio_change', args=[self.orden.pk])
+        self.assertIn(expected_orden_url, html_pagos)
+
+    def test_sidebar_badge_callbacks(self):
+        from .admin_config import (
+            badge_importaciones_activas,
+            badge_pagos_pendientes,
+            badge_pedidos_catalogo_pendientes,
+            badge_productos_alerta,
+            badge_reparaciones_activas,
+        )
+        req = None
+        self.assertEqual(badge_pagos_pendientes(req), '1')
+        self.assertEqual(badge_reparaciones_activas(req), '1')
+        self.assertEqual(badge_pedidos_catalogo_pendientes(req), '1')
+        self.assertEqual(badge_importaciones_activas(req), '1')
+        self.assertEqual(badge_productos_alerta(req), '1')
+
+
+

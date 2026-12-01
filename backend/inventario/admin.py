@@ -1,31 +1,126 @@
-import decimal
+import urllib.parse
+
 from django.contrib import admin, messages
+from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+from django.contrib.auth.models import Group, User
+from django.contrib.admin import SimpleListFilter
 from django.db import models, transaction
-from django.utils.html import format_html 
-from django.urls import reverse 
-from django.forms import Textarea 
-from django.contrib.auth.models import Group 
+from django.db.models import Count, Q
+from django.forms import Textarea
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
+from django.utils.html import format_html, format_html_join
 
-# SimpleListFilter se importa desde django.contrib.admin
-from django.contrib.admin import SimpleListFilter 
-from unfold.admin import ModelAdmin, TabularInline
-from unfold.decorators import action
+from unfold.admin import ModelAdmin, StackedInline, TabularInline
+from unfold.decorators import action, display
+from unfold.enums import ActionVariant
+from unfold.forms import AdminPasswordChangeForm, UserChangeForm, UserCreationForm
 
-# Importación de tus modelos locales
-from .models import Producto, OrdenServicio, AvanceOrden, Categoria, LineaPresupuesto, PedidoImportacion, PedidoCatalogo, UserProfile, Pago
+from .models import (
+    AvanceOrden,
+    Categoria,
+    LineaPresupuesto,
+    OrdenServicio,
+    Pago,
+    PedidoCatalogo,
+    PedidoImportacion,
+    Producto,
+    UserProfile,
+)
 
 
-# =========================================================
-# 🎛️ FILTRO PERSONALIZADO ADAPTADO A UNFOLD
-# =========================================================
+# ==============================================================================
+# 🛠️ UTILIDADES COMPARTIDAS DEL ADMIN
+# ==============================================================================
+def _construir_enlace_whatsapp_simple(telefono: str, mensaje: str) -> str:
+    """Normaliza un teléfono venezolano y genera un enlace wa.me seguro."""
+    numero_limpio = ''.join(filter(str.isdigit, telefono or ''))
+    if not numero_limpio:
+        return ''
+    if numero_limpio.startswith('0'):
+        numero_limpio = '58' + numero_limpio[1:]
+    elif not numero_limpio.startswith('58'):
+        numero_limpio = '58' + numero_limpio
+    return f"https://wa.me/{numero_limpio}?text={urllib.parse.quote(mensaje)}"
+
+
+def _render_tabla_productos(items: list, es_importacion: bool = False):
+    """Renderiza el JSON de productos de un pedido como tabla HTML segura y legible."""
+    if not items:
+        return format_html(
+            '<span class="text-xs text-font-subtle-light dark:text-font-subtle-dark">'
+            'Sin productos registrados.'
+            '</span>'
+        )
+
+    if es_importacion:
+        filas = format_html_join(
+            '',
+            '<tr>'
+            '<td><strong>{}</strong><div class="text-xs opacity-70">{}</div></td>'
+            '<td class="mp-num">{} lbs</td>'
+            '<td class="mp-num">${}</td>'
+            '</tr>',
+            (
+                (
+                    item.get('tienda') or 'Tienda Web',
+                    (item.get('url') or item.get('nombre') or '-')[:65],
+                    item.get('peso', 1),
+                    f"{float(item.get('precio', 0) or 0):.2f}",
+                )
+                for item in items
+                if isinstance(item, dict)
+            ),
+        )
+        return format_html(
+            '<div class="mp-products-wrap">'
+            '<table class="mp-products-table">'
+            '<thead><tr><th>Tienda / Artículo</th><th>Peso Est.</th><th>Precio USD</th></tr></thead>'
+            '<tbody>{}</tbody>'
+            '</table></div>',
+            filas,
+        )
+
+    filas = format_html_join(
+        '',
+        '<tr>'
+        '<td><strong>{}</strong></td>'
+        '<td class="mp-num">{}</td>'
+        '<td class="mp-num">${}</td>'
+        '<td class="mp-num"><strong>${}</strong></td>'
+        '</tr>',
+        (
+            (
+                item.get('nombre') or f"Producto #{item.get('producto_id', '?')}",
+                int(item.get('cantidad', 1) or 1),
+                f"{float(item.get('precio', 0) or 0):.2f}",
+                f"{float(item.get('precio', 0) or 0) * int(item.get('cantidad', 1) or 1):.2f}",
+            )
+            for item in items
+            if isinstance(item, dict)
+        ),
+    )
+    return format_html(
+        '<div class="mp-products-wrap">'
+        '<table class="mp-products-table">'
+        '<thead><tr><th>Producto</th><th>Cant.</th><th>Unitario</th><th>Subtotal</th></tr></thead>'
+        '<tbody>{}</tbody>'
+        '</table></div>',
+        filas,
+    )
+
+
+# ==============================================================================
+# 🎛️ FILTROS PERSONALIZADOS (ADAPTADOS A UNFOLD)
+# ==============================================================================
 class ReparacionesActivasFilter(SimpleListFilter):
     title = 'Filtro de Trabajo'
     parameter_name = 'filtro_taller'
 
     def lookups(self, request, model_admin):
         return (
-            ('activas', '🔧 Reparaciones Activas'),
-            ('historial', '✅ Historial (Entregados/Cancelados)'),
+            ('activas', 'Reparaciones Activas'),
+            ('historial', 'Historial (Entregados / Cancelados)'),
         )
 
     def queryset(self, request, queryset):
@@ -36,12 +131,70 @@ class ReparacionesActivasFilter(SimpleListFilter):
         return queryset
 
 
-# =========================================================
-# 1. Configuración de Categorías y Productos
-# =========================================================
+class StockEstadoFilter(SimpleListFilter):
+    title = 'Nivel de Stock'
+    parameter_name = 'nivel_stock'
+
+    def lookups(self, request, model_admin):
+        return (
+            ('con_stock', 'Con stock (> 3)'),
+            ('stock_bajo', 'Stock bajo (1 – 3)'),
+            ('agotados', 'Agotados (0)'),
+        )
+
+    def queryset(self, request, queryset):
+        if self.value() == 'con_stock':
+            return queryset.filter(stock__gt=3)
+        if self.value() == 'stock_bajo':
+            return queryset.filter(stock__gt=0, stock__lte=3)
+        if self.value() == 'agotados':
+            return queryset.filter(stock__lte=0)
+        return queryset
+
+
+class RedesSyncFilter(SimpleListFilter):
+    title = 'Sincronización Redes'
+    parameter_name = 'estado_redes'
+
+    def lookups(self, request, model_admin):
+        return (
+            ('con_error', 'Con error en IG o WhatsApp'),
+            ('pendientes', 'Pendientes por publicar'),
+            ('publicados', 'Publicados en IG y WhatsApp'),
+        )
+
+    def queryset(self, request, queryset):
+        if self.value() == 'con_error':
+            return queryset.filter(
+                Q(instagram_estado='ERROR') | Q(whatsapp_estado='ERROR')
+            )
+        if self.value() == 'pendientes':
+            return queryset.filter(
+                Q(instagram_estado__in=['NO_PUBLICADO', 'PENDIENTE'])
+                | Q(whatsapp_estado__in=['NO_PUBLICADO', 'PENDIENTE'])
+            )
+        if self.value() == 'publicados':
+            return queryset.filter(
+                instagram_estado='PUBLICADO', whatsapp_estado='PUBLICADO'
+            )
+        return queryset
+
+
+# ==============================================================================
+# 1. CATEGORÍAS Y PRODUCTOS (TIENDA Y REDES)
+# ==============================================================================
 class CategoriaAdmin(ModelAdmin):
-    list_display = ('nombre', 'descripcion')
-    search_fields = ('nombre',)
+    list_display = ('nombre', 'descripcion', 'total_productos')
+    search_fields = ('nombre', 'descripcion')
+    list_per_page = 25
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(_productos_count=Count('producto'))
+
+    @display(description='Productos', ordering='_productos_count')
+    def total_productos(self, obj):
+        return obj._productos_count
+
 
 class ProductoAdmin(ModelAdmin):
     list_display = (
@@ -54,9 +207,14 @@ class ProductoAdmin(ModelAdmin):
         'instagram_badge',
         'whatsapp_badge',
     )
-    list_filter = ('categoria', 'disponible', 'instagram_estado', 'whatsapp_estado')
+    list_display_links = ('miniatura', 'nombre')
+    list_filter = ('categoria', StockEstadoFilter, RedesSyncFilter, 'disponible')
     search_fields = ('nombre', 'descripcion', 'instagram_media_id', 'whatsapp_catalog_item_id')
     list_editable = ('precio', 'stock', 'disponible')
+    list_select_related = ('categoria',)
+    list_per_page = 25
+    warn_unsaved_form = True
+    compressed_fields = True
     readonly_fields = (
         'vista_previa',
         'instagram_estado',
@@ -70,23 +228,23 @@ class ProductoAdmin(ModelAdmin):
     )
 
     fieldsets = (
-        ('📸 Imagen del Producto (Lectura Automática con IA)', {
+        ('Imagen del Producto (Lectura Automática con IA)', {
             'fields': ('imagen', 'vista_previa'),
         }),
-        ('📦 Datos del Producto', {
+        ('Datos del Producto', {
             'fields': (
                 ('nombre', 'categoria'),
                 ('precio', 'stock', 'disponible'),
                 'descripcion',
             ),
         }),
-        ('🚀 Publicación Paralela (Instagram y WhatsApp Business)', {
+        ('Publicación Paralela (Instagram y WhatsApp Business)', {
             'fields': (
                 ('publicar_en_instagram', 'publicar_en_whatsapp'),
                 'caption_instagram',
             ),
         }),
-        ('📊 Estado de Sincronización en Redes', {
+        ('Estado de Sincronización en Redes', {
             'fields': (
                 ('instagram_estado', 'instagram_media_id', 'instagram_publicado_en'),
                 'instagram_error',
@@ -98,46 +256,53 @@ class ProductoAdmin(ModelAdmin):
     )
 
     class Media:
-        css = {
-            'all': ('inventario/css/custom_admin.css',),
-        }
         js = ('inventario/js/producto_ai_autofill.js',)
 
-    def _render_social_badge(self, estado, etiqueta):
-        color = 'info'
-        if estado == 'PUBLICADO':
-            color = 'success'
-        elif estado == 'PENDIENTE':
-            color = 'pending'
-        elif estado == 'ERROR':
-            color = 'danger'
-        return format_html('<span class="badge badge-{}">{}</span>', color, etiqueta)
-
-    @admin.display(description='Foto')
+    @display(description='Foto')
     def miniatura(self, obj):
         if obj.imagen:
             return format_html(
-                '<img src="{}" style="width: 42px; height: 42px; object-fit: cover; border-radius: 8px; border: 1px solid #27272a;" />',
+                '<img src="{}" alt="{}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 8px;" />',
                 obj.imagen.url,
+                obj.nombre,
             )
         return '-'
 
-    @admin.display(description='Vista previa actual')
+    @display(description='Vista previa actual')
     def vista_previa(self, obj):
         if obj and obj.imagen:
             return format_html(
-                '<a href="{0}" target="_blank"><img src="{0}" style="max-width: 220px; max-height: 220px; border-radius: 10px; border: 1px solid #27272a;" /></a>',
+                '<a href="{0}" target="_blank" rel="noopener noreferrer">'
+                '<img src="{0}" alt="{1}" style="max-width: 220px; max-height: 220px; border-radius: 10px;" />'
+                '</a>',
                 obj.imagen.url,
+                obj.nombre,
             )
         return 'Sin imagen guardada aún.'
 
-    @admin.display(description='Instagram')
+    @display(
+        description='Instagram',
+        label={
+            'PUBLICADO': 'success',
+            'PENDIENTE': 'warning',
+            'ERROR': 'danger',
+            'NO_PUBLICADO': 'info',
+        },
+    )
     def instagram_badge(self, obj):
-        return self._render_social_badge(obj.instagram_estado, obj.get_instagram_estado_display())
+        return obj.instagram_estado, obj.get_instagram_estado_display()
 
-    @admin.display(description='WhatsApp')
+    @display(
+        description='WhatsApp',
+        label={
+            'PUBLICADO': 'success',
+            'PENDIENTE': 'warning',
+            'ERROR': 'danger',
+            'NO_PUBLICADO': 'info',
+        },
+    )
     def whatsapp_badge(self, obj):
-        return self._render_social_badge(obj.whatsapp_estado, obj.get_whatsapp_estado_display())
+        return obj.whatsapp_estado, obj.get_whatsapp_estado_display()
 
     def _encolar_publicacion(self, obj, publicar_ig=False, publicar_wa=False):
         from .services.meta_publisher import despachar_publicacion_paralela
@@ -167,7 +332,6 @@ class ProductoAdmin(ModelAdmin):
         super().save_model(request, obj, form, change)
 
         debe_ig = bool(obj.publicar_en_instagram and obj.imagen and not obj.instagram_media_id)
-        # Si Producto.save() ya despachó resync de WhatsApp por cambio de campos, no duplicar
         wa_ya_despachado = getattr(obj, '_wa_sync_dispatched', False)
         debe_wa = bool(
             obj.publicar_en_whatsapp
@@ -185,17 +349,17 @@ class ProductoAdmin(ModelAdmin):
                 canales.append('Catálogo de WhatsApp Business')
             self.message_user(
                 request,
-                f"🚀 Publicación en paralelo iniciada para '{obj.nombre}' en: {', '.join(canales)}.",
+                f"Publicación en paralelo iniciada para '{obj.nombre}' en: {', '.join(canales)}.",
                 level=messages.INFO,
             )
         elif (obj.publicar_en_instagram or obj.publicar_en_whatsapp) and not obj.imagen:
             self.message_user(
                 request,
-                "⚠️ El producto se guardó sin imagen, por lo que no se publicó en Instagram ni WhatsApp.",
+                "El producto se guardó sin imagen, por lo que no se publicó en Instagram ni WhatsApp.",
                 level=messages.WARNING,
             )
 
-    @action(description='🚀 Publicar / Sincronizar en Instagram + WhatsApp')
+    @action(description='Publicar / Sincronizar en Instagram + WhatsApp')
     def publicar_en_redes(self, request, queryset):
         contador = 0
         for prod in queryset:
@@ -206,10 +370,10 @@ class ProductoAdmin(ModelAdmin):
             contador += 1
         self.message_user(
             request,
-            f"🚀 Se encoló la publicación paralela para {contador} producto(s) con imagen.",
+            f"Se encoló la publicación paralela para {contador} producto(s) con imagen.",
         )
 
-    @action(description='📸 Publicar / Reintentar solo en Instagram')
+    @action(description='Publicar / Reintentar solo en Instagram')
     def publicar_solo_instagram(self, request, queryset):
         contador = 0
         for prod in queryset:
@@ -219,10 +383,10 @@ class ProductoAdmin(ModelAdmin):
             contador += 1
         self.message_user(
             request,
-            f"📸 Se encoló la publicación en Instagram para {contador} producto(s) pendientes.",
+            f"Se encoló la publicación en Instagram para {contador} producto(s) pendientes.",
         )
 
-    @action(description='💬 Sincronizar solo con Catálogo de WhatsApp')
+    @action(description='Sincronizar solo con Catálogo de WhatsApp')
     def sincronizar_solo_whatsapp(self, request, queryset):
         contador = 0
         for prod in queryset:
@@ -232,128 +396,162 @@ class ProductoAdmin(ModelAdmin):
             contador += 1
         self.message_user(
             request,
-            f"💬 Se encoló la sincronización con Catálogo de WhatsApp para {contador} producto(s).",
+            f"Se encoló la sincronización con Catálogo de WhatsApp para {contador} producto(s).",
         )
 
+    @action(description='Publicar en Instagram', icon='photo_camera', variant=ActionVariant.PRIMARY)
+    def publicar_instagram_detalle(self, request, object_id):
+        prod = get_object_or_404(Producto, pk=object_id)
+        if not prod.imagen:
+            self.message_user(request, "Sube una imagen primero para publicar en Instagram.", level=messages.WARNING)
+        elif prod.instagram_media_id:
+            self.message_user(request, "Este producto ya está publicado en Instagram.", level=messages.INFO)
+        else:
+            self._encolar_publicacion(prod, publicar_ig=True, publicar_wa=False)
+            self.message_user(request, f"Publicación en Instagram iniciada para '{prod.nombre}'.", level=messages.SUCCESS)
+        return redirect(reverse('admin:inventario_producto_change', args=[object_id]))
+
+    @action(description='Sincronizar WhatsApp', icon='sync', variant=ActionVariant.DEFAULT)
+    def sincronizar_whatsapp_detalle(self, request, object_id):
+        prod = get_object_or_404(Producto, pk=object_id)
+        if not prod.imagen:
+            self.message_user(request, "Sube una imagen primero para sincronizar con WhatsApp.", level=messages.WARNING)
+        else:
+            self._encolar_publicacion(prod, publicar_ig=False, publicar_wa=True)
+            self.message_user(request, f"Sincronización con WhatsApp iniciada para '{prod.nombre}'.", level=messages.SUCCESS)
+        return redirect(reverse('admin:inventario_producto_change', args=[object_id]))
+
     actions = [publicar_en_redes, publicar_solo_instagram, sincronizar_solo_whatsapp]
+    actions_detail = ['publicar_instagram_detalle', 'sincronizar_whatsapp_detalle']
 
 
-# =========================================================
-# 2. Inlines Optimizados con Estilo Unfold
-# =========================================================
+# ==============================================================================
+# 2. INLINES OPTIMIZADOS CON ESTILO UNFOLD
+# ==============================================================================
 class AvanceOrdenInline(TabularInline):
-    """Permite gestionar la bitácora de avances de reparación"""
+    """Bitácora de avances de reparación."""
     model = AvanceOrden
-    extra = 0 
+    extra = 0
     fields = ('descripcion', 'imagen', 'mostrar_imagen')
     readonly_fields = ('mostrar_imagen',)
-    
+
     formfield_overrides = {
-        models.TextField: {'widget': Textarea(attrs={'rows': 2, 'cols': 35, 'style': 'resize:none; font-size: 0.9rem; border-radius: 6px;'})},
+        models.TextField: {
+            'widget': Textarea(attrs={'rows': 2, 'cols': 35})
+        },
     }
 
+    @display(description='Vista')
     def mostrar_imagen(self, obj):
         if obj.imagen:
             return format_html(
-                '<a href="{0}" target="_blank">'
-                '<img src="{0}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8f0;" />'
-                '</a>', 
-                obj.imagen.url
+                '<a href="{0}" target="_blank" rel="noopener noreferrer">'
+                '<img src="{0}" alt="Avance" style="width: 40px; height: 40px; object-fit: cover; border-radius: 8px;" />'
+                '</a>',
+                obj.imagen.url,
             )
-        return "-"
-    mostrar_imagen.short_description = 'Vista'
+        return '-'
 
 
 class LineaPresupuestoInline(TabularInline):
-    """Permite añadir repuestos, conceptos y montos manuales"""
+    """Repuestos, conceptos y montos manuales."""
     model = LineaPresupuesto
-    extra = 0 
+    extra = 0
+
 
 class PagoInline(TabularInline):
-    """Permite visualizar y verificar pagos anclados a esta orden o pedido"""
+    """Pagos anclados a una orden o pedido."""
     model = Pago
     extra = 0
     readonly_fields = ('fecha_registro',)
     fields = ('estado', 'metodo', 'monto_usd', 'fecha_pago', 'referencia', 'concepto', 'fecha_registro')
 
 
-# =========================================================
-# 3. Configuración Principal del Taller
-# =========================================================
+class UserProfileInline(StackedInline):
+    """Datos de contacto y dirección integrados dentro de Usuarios."""
+    model = UserProfile
+    can_delete = False
+    max_num = 1
+    verbose_name = 'Perfil de Cliente'
+    verbose_name_plural = 'Perfil de Cliente'
+    fields = ('nombre_completo', 'telefono', 'direccion')
+
+
+# ==============================================================================
+# 3. TALLER TÉCNICO (ÓRDENES DE SERVICIO)
+# ==============================================================================
 class OrdenServicioAdmin(ModelAdmin):
     list_display = (
-        'codigo_rastreo', 
-        'cliente_nombre', 
-        'equipo', 
-        'estado_badge',              
-        'presupuesto_badge',   
-        'fecha_ingreso', 
-        'notificar_cliente', 
-        'imprimir_ticket_link'
+        'codigo_rastreo',
+        'cliente_nombre',
+        'equipo',
+        'estado_badge',
+        'presupuesto_badge',
+        'fecha_ingreso',
+        'notificar_cliente',
+        'imprimir_ticket_link',
     )
-    
-    # 🎨 CONFIGURACIÓN DE MEDIOS PARA INYECTAR EL CONTRASTE MÓVIL
-    class Media:
-        css = {
-            'all': ('inventario/css/custom_admin.css',)
-        }
-        
     list_filter = (ReparacionesActivasFilter, 'estado', 'presupuesto_estado', 'fecha_ingreso')
     search_fields = ('codigo_rastreo', 'cliente_nombre', 'cliente_telefono', 'equipo')
+    list_select_related = ('usuario',)
+    list_per_page = 25
     ordering = ('-fecha_ingreso',)
-    
+    warn_unsaved_form = True
+    compressed_fields = True
+
     inlines = [AvanceOrdenInline, LineaPresupuestoInline, PagoInline]
     readonly_fields = ('codigo_rastreo', 'fecha_ingreso', 'qr_code', 'presupuesto_estado')
 
-    # 🚀 CONFIGURACIÓN DE DISEÑO EN REJILLA (Campos emparejados lado a lado)
     fieldsets = (
         ('Datos del Cliente', {
             'fields': (
-                ('cliente_nombre', 'cliente_telefono'),  # Fila 1: Nombre y Teléfono en PC
-                ('codigo_rastreo', 'equipo'),           # Fila 2: Código y Equipo en PC
-                'falla_reportada',                      # Fila 3: Ocupa todo el ancho
-            )
+                ('cliente_nombre', 'cliente_telefono'),
+                ('codigo_rastreo', 'equipo'),
+                'falla_reportada',
+            ),
         }),
         ('Control de Estado', {
             'fields': (
-                ('estado', 'presupuesto_estado'),       # Fila 1: Los dos estados juntos
-            )
+                ('estado', 'presupuesto_estado'),
+            ),
         }),
         ('Fechas y Sistema', {
             'fields': (
-                ('fecha_ingreso', 'fecha_entrega'),     # Fila 1: Fechas organizadas
-                'qr_code',                              # Fila 2: Código QR completo
+                ('fecha_ingreso', 'fecha_entrega'),
+                'qr_code',
             ),
-            'classes': ('collapse',) 
+            'classes': ('collapse',),
         }),
     )
 
-    # Decoradores de acción propios de Unfold
-    @admin.display(description='Estado')
+    @display(
+        description='Estado',
+        label={
+            'ENTREGADO': 'success',
+            'REPARADO': 'success',
+            'ESPERANDO': 'warning',
+            'REPUESTOS': 'warning',
+            'CANCELADO': 'danger',
+            'RECIBIDO': 'info',
+            'DIAGNOSTICO': 'info',
+        },
+    )
     def estado_badge(self, obj):
-        color = 'info'
-        if obj.estado in ['ENTREGADO', 'REPARADO', 'VERIFICADO', 'CONFIRMADA']:
-            color = 'success'
-        elif obj.estado in ['PENDIENTE', 'ESPERANDO']:
-            color = 'pending'
-        elif obj.estado in ['CANCELADO', 'RECHAZADO']:
-            color = 'danger'
-        return format_html('<span class="badge badge-{}">{}</span>', color, obj.get_estado_display())
+        return obj.estado, obj.get_estado_display()
 
-    @admin.display(description='Presupuesto')
+    @display(
+        description='Presupuesto',
+        label={
+            'APROBADO': 'success',
+            'PENDIENTE': 'warning',
+            'RECHAZADO': 'danger',
+            'SIN_PRESUPUESTO': 'info',
+        },
+    )
     def presupuesto_badge(self, obj):
-        color = 'info'
-        if obj.presupuesto_estado == 'APROBADO':
-            color = 'success'
-        elif obj.presupuesto_estado == 'PENDIENTE':
-            color = 'pending'
-        elif obj.presupuesto_estado == 'RECHAZADO':
-            color = 'danger'
-        elif obj.presupuesto_estado == 'SIN_PRESUPUESTO':
-            color = 'purple'
-        return format_html('<span class="badge badge-{}">{}</span>', color, obj.get_presupuesto_estado_display())
+        return obj.presupuesto_estado, obj.get_presupuesto_estado_display()
 
-    @action(description='🔧 Marcar seleccionados como REPARADOS')
+    @action(description='Marcar seleccionados como REPARADOS')
     def marcar_reparados(self, request, queryset):
         contador = 0
         for orden in queryset:
@@ -362,7 +560,7 @@ class OrdenServicioAdmin(ModelAdmin):
             contador += 1
         self.message_user(request, f"{contador} órdenes actualizadas a REPARADO y notificaciones despachadas.")
 
-    @action(description='📦 Marcar seleccionados como ENTREGADOS')
+    @action(description='Marcar seleccionados como ENTREGADOS')
     def marcar_entregados(self, request, queryset):
         contador = 0
         for orden in queryset:
@@ -371,7 +569,7 @@ class OrdenServicioAdmin(ModelAdmin):
             contador += 1
         self.message_user(request, f"{contador} órdenes actualizadas a ENTREGADO y notificaciones despachadas.")
 
-    @action(description='🔄 Revertir Presupuesto a PENDIENTE')
+    @action(description='Revertir Presupuesto a PENDIENTE')
     def revertir_presupuesto(self, request, queryset):
         contador = 0
         for orden in queryset:
@@ -380,88 +578,186 @@ class OrdenServicioAdmin(ModelAdmin):
             contador += 1
         self.message_user(request, f"{contador} presupuestos revertidos a PENDIENTE por aprobar.")
 
-    actions = [marcar_reparados, marcar_entregados, revertir_presupuesto]
+    @action(description='Imprimir Ticket', icon='print', variant=ActionVariant.PRIMARY)
+    def abrir_ticket_detalle(self, request, object_id):
+        return redirect(reverse('inventario:imprimir_ticket', args=[object_id]))
 
-    # Botón de WhatsApp estilizado para la paleta de Unfold
+    @action(description='Avisar por WhatsApp', icon='chat', variant=ActionVariant.DEFAULT)
+    def avisar_whatsapp_detalle(self, request, object_id):
+        orden = get_object_or_404(OrdenServicio, pk=object_id)
+        if not orden.enlace_whatsapp:
+            self.message_user(request, "Esta orden no tiene teléfono válido para WhatsApp.", level=messages.WARNING)
+            return redirect(reverse('admin:inventario_ordenservicio_change', args=[object_id]))
+        return redirect(orden.enlace_whatsapp)
+
+    actions = [marcar_reparados, marcar_entregados, revertir_presupuesto]
+    actions_detail = ['abrir_ticket_detalle', 'avisar_whatsapp_detalle']
+
+    @display(description='Aviso')
     def notificar_cliente(self, obj):
         url = obj.enlace_whatsapp
+        if not url:
+            return '-'
         return format_html(
-            '<a href="{}" target="_blank" class="px-2.5 py-1 text-xs font-semibold rounded bg-green-600 hover:bg-green-700 text-white inline-block shadow-sm transition-colors text-center">💬 Enviar</a>',
-            url
+            '<a href="{}" target="_blank" rel="noopener noreferrer" '
+            'aria-label="Enviar aviso de WhatsApp a {}" '
+            'class="mp-action-pill mp-action-pill--whatsapp">WhatsApp</a>',
+            url,
+            obj.cliente_nombre,
         )
-    notificar_cliente.short_description = 'Aviso'
 
-    # Botón de Ticket estilizado en sintonía con Tailwind (Rojo cyber-tech)
+    @display(description='Imprimir')
     def imprimir_ticket_link(self, obj):
         url = reverse('inventario:imprimir_ticket', args=[obj.pk])
         return format_html(
-            '<a href="{}" target="_blank" class="px-2.5 py-1 text-xs font-semibold rounded bg-rose-600 hover:bg-rose-700 text-white inline-block shadow-sm transition-colors text-center">🖨️ Ticket</a>',
-            url
+            '<a href="{}" target="_blank" rel="noopener noreferrer" '
+            'aria-label="Imprimir ticket de orden {}" '
+            'class="mp-action-pill mp-action-pill--ticket">Ticket</a>',
+            url,
+            obj.codigo_rastreo,
         )
-    imprimir_ticket_link.short_description = 'Imprimir'
 
 
-# =========================================================
-# 4. Registro de Modelos e Interfaz de Usuario
-# =========================================================
-admin.site.register(Categoria, CategoriaAdmin)
-admin.site.register(Producto, ProductoAdmin)
-admin.site.register(OrdenServicio, OrdenServicioAdmin)
-
-
+# ==============================================================================
+# 4. IMPORTACIONES, PEDIDOS DE CATÁLOGO Y PAGOS
+# ==============================================================================
 class PedidoImportacionAdmin(ModelAdmin):
-    list_display = ['codigo_seguimiento', 'cliente_nombre', 'total_usd', 'pago_inicial_usd', 'saldo_pendiente_usd', 'estado_badge', 'fecha']
-    list_filter = ['estado', 'fecha']
-    search_fields = ['codigo_seguimiento', 'cliente_nombre', 'cliente_telefono']
-    readonly_fields = [
-        'codigo_seguimiento', 'fecha', 'total_ves',
-        'tasa_confirmacion', 'pago_inicial_usd', 'pago_inicial_ves',
-        'tasa_entrega', 'saldo_pendiente_usd', 'saldo_pendiente_ves'
-    ]
-    fieldsets = [
-        ('Información del Cliente', {'fields': ['usuario', 'cliente_nombre', 'cliente_telefono']}),
-        ('Detalles del Pedido', {'fields': ['estado', 'total_usd', 'total_ves', 'productos_json', 'nota']}),
-        ('Pago 50/50', {'fields': [('tasa_confirmacion', 'pago_inicial_usd', 'pago_inicial_ves'), ('tasa_entrega', 'saldo_pendiente_usd', 'saldo_pendiente_ves')]}),
-        ('Seguimiento', {'fields': ['carrier_nombre', 'carrier_tracking', 'codigo_seguimiento', 'fecha']}),
-    ]
+    list_display = (
+        'codigo_seguimiento',
+        'cliente_nombre',
+        'total_usd',
+        'pago_inicial_usd',
+        'saldo_pendiente_usd',
+        'estado_badge',
+        'fecha',
+        'notificar_cliente',
+    )
+    list_filter = ('estado', 'fecha')
+    search_fields = ('codigo_seguimiento', 'cliente_nombre', 'cliente_telefono', 'carrier_tracking')
+    list_select_related = ('usuario',)
+    list_per_page = 25
+    warn_unsaved_form = True
+    compressed_fields = True
+    readonly_fields = (
+        'codigo_seguimiento',
+        'fecha',
+        'resumen_productos',
+        'total_ves',
+        'tasa_confirmacion',
+        'pago_inicial_usd',
+        'pago_inicial_ves',
+        'tasa_entrega',
+        'saldo_pendiente_usd',
+        'saldo_pendiente_ves',
+    )
+    fieldsets = (
+        ('Información del Cliente', {'fields': (('usuario', 'cliente_nombre', 'cliente_telefono'),)}),
+        ('Detalles del Pedido', {'fields': (('estado', 'total_usd', 'total_ves'), 'resumen_productos', 'nota')}),
+        ('Pago 50/50', {
+            'fields': (
+                ('tasa_confirmacion', 'pago_inicial_usd', 'pago_inicial_ves'),
+                ('tasa_entrega', 'saldo_pendiente_usd', 'saldo_pendiente_ves'),
+            ),
+        }),
+        ('Seguimiento', {'fields': (('carrier_nombre', 'carrier_tracking'), ('codigo_seguimiento', 'fecha'))}),
+        ('Datos Técnicos (JSON)', {'fields': ('productos_json',), 'classes': ('collapse',)}),
+    )
     inlines = [PagoInline]
 
-    @admin.display(description='Estado')
+    @display(
+        description='Estado',
+        label={
+            'ENTREGADO': 'success',
+            'LISTO_RETIRAR': 'success',
+            'CONFIRMADA': 'success',
+            'PENDIENTE': 'warning',
+            'EN_TRANSITO_EXTERIOR': 'info',
+            'EN_TRANSITO_VENEZUELA': 'info',
+        },
+    )
     def estado_badge(self, obj):
-        color = 'info'
-        if obj.estado in ['ENTREGADO', 'LISTO_RETIRAR', 'CONFIRMADA']:
-            color = 'success'
-        elif obj.estado in ['PENDIENTE']:
-            color = 'pending'
-        elif obj.estado in ['CANCELADO']:
-            color = 'danger'
-        return format_html('<span class="badge badge-{}">{}</span>', color, obj.get_estado_display())
+        return obj.estado, obj.get_estado_display()
+
+    @display(description='Artículos solicitados')
+    def resumen_productos(self, obj):
+        return _render_tabla_productos(obj.productos_parsed(), es_importacion=True)
+
+    @display(description='Contacto')
+    def notificar_cliente(self, obj):
+        mensaje = (
+            f"¡Hola {obj.cliente_nombre or 'cliente'}! Tu importación MP Tech "
+            f"#{obj.codigo_seguimiento} se encuentra en estado: {obj.get_estado_display()}."
+        )
+        url = _construir_enlace_whatsapp_simple(obj.cliente_telefono, mensaje)
+        if not url:
+            return '-'
+        return format_html(
+            '<a href="{}" target="_blank" rel="noopener noreferrer" '
+            'aria-label="Contactar por WhatsApp a {}" '
+            'class="mp-action-pill mp-action-pill--whatsapp">WhatsApp</a>',
+            url,
+            obj.cliente_nombre or obj.codigo_seguimiento,
+        )
+
 
 class PedidoCatalogoAdmin(ModelAdmin):
-    list_display = ['codigo_seguimiento', 'cliente_nombre', 'total_usd', 'estado_badge', 'fecha']
-    list_filter = ['estado', 'fecha']
-    search_fields = ['codigo_seguimiento', 'cliente_nombre']
-    readonly_fields = ['codigo_seguimiento', 'fecha']
-    fieldsets = [
-        ('Información del Cliente', {'fields': ['usuario', 'cliente_nombre', 'cliente_telefono']}),
-        ('Detalles del Pedido', {'fields': ['estado', 'total_usd', 'productos_json']}),
-        ('Seguimiento', {'fields': ['codigo_seguimiento', 'fecha']}),
-    ]
+    list_display = (
+        'codigo_seguimiento',
+        'cliente_nombre',
+        'total_usd',
+        'estado_badge',
+        'fecha',
+        'notificar_cliente',
+    )
+    list_filter = ('estado', 'fecha')
+    search_fields = ('codigo_seguimiento', 'cliente_nombre', 'cliente_telefono')
+    list_select_related = ('usuario',)
+    list_per_page = 25
+    compressed_fields = True
+    readonly_fields = ('codigo_seguimiento', 'fecha', 'resumen_productos')
+    fieldsets = (
+        ('Información del Cliente', {'fields': (('usuario', 'cliente_nombre', 'cliente_telefono'),)}),
+        ('Detalles del Pedido', {'fields': (('estado', 'total_usd'), 'resumen_productos')}),
+        ('Seguimiento', {'fields': (('codigo_seguimiento', 'fecha'),)}),
+        ('Datos Técnicos (JSON)', {'fields': ('productos_json',), 'classes': ('collapse',)}),
+    )
     inlines = [PagoInline]
     actions = ['cancelar_pedidos']
 
-    @admin.display(description='Estado')
+    @display(
+        description='Estado',
+        label={
+            'ENTREGADO': 'success',
+            'PENDIENTE': 'warning',
+            'CANCELADO': 'danger',
+            'CERRADA': 'info',
+        },
+    )
     def estado_badge(self, obj):
-        color = 'info'
-        if obj.estado in ['ENTREGADO', 'CONFIRMADA']:
-            color = 'success'
-        elif obj.estado in ['PENDIENTE']:
-            color = 'pending'
-        elif obj.estado in ['CANCELADO']:
-            color = 'danger'
-        return format_html('<span class="badge badge-{}">{}</span>', color, obj.get_estado_display())
+        return obj.estado, obj.get_estado_display()
 
-    @action(description="Cancelar pedidos seleccionados (Restaurando stock)")
+    @display(description='Resumen de productos')
+    def resumen_productos(self, obj):
+        return _render_tabla_productos(obj.productos_parsed(), es_importacion=False)
+
+    @display(description='Contacto')
+    def notificar_cliente(self, obj):
+        mensaje = (
+            f"¡Hola {obj.cliente_nombre or 'cliente'}! Respecto a tu pedido MP Tech "
+            f"#{obj.codigo_seguimiento} (${obj.total_usd:.2f})..."
+        )
+        url = _construir_enlace_whatsapp_simple(obj.cliente_telefono, mensaje)
+        if not url:
+            return '-'
+        return format_html(
+            '<a href="{}" target="_blank" rel="noopener noreferrer" '
+            'aria-label="Contactar por WhatsApp a {}" '
+            'class="mp-action-pill mp-action-pill--whatsapp">WhatsApp</a>',
+            url,
+            obj.cliente_nombre or obj.codigo_seguimiento,
+        )
+
+    @action(description='Cancelar pedidos seleccionados (Restaurando stock)')
     def cancelar_pedidos(self, request, queryset):
         pedidos_pendientes = queryset.filter(estado='PENDIENTE')
         contador = 0
@@ -469,60 +765,131 @@ class PedidoCatalogoAdmin(ModelAdmin):
             pedido.estado = 'CANCELADO'
             pedido.save()
             contador += 1
-        
-        self.message_user(request, f"Se han cancelado {contador} pedidos y se ha restaurado su stock con éxito.")
+        self.message_user(
+            request,
+            f"Se han cancelado {contador} pedidos y se ha restaurado su stock con éxito.",
+        )
 
-
-class UserProfileAdmin(ModelAdmin):
-    list_display = ['usuario', 'nombre_completo', 'telefono']
-    search_fields = ['usuario__email', 'nombre_completo', 'telefono']
-
-
-admin.site.register(PedidoImportacion, PedidoImportacionAdmin)
-admin.site.register(PedidoCatalogo, PedidoCatalogoAdmin)
-admin.site.register(UserProfile, UserProfileAdmin)
 
 class PagoAdmin(ModelAdmin):
     list_display = ('id', 'metodo', 'monto_usd', 'estado_badge', 'fecha_pago', 'referencia', 'get_orden')
     list_filter = ('estado', 'metodo', 'fecha_pago')
-    search_fields = ('referencia', 'concepto', 'orden_servicio__codigo_rastreo', 'pedido_importacion__codigo_seguimiento', 'pedido_catalogo__codigo_seguimiento')
+    search_fields = (
+        'referencia',
+        'concepto',
+        'orden_servicio__codigo_rastreo',
+        'pedido_importacion__codigo_seguimiento',
+        'pedido_catalogo__codigo_seguimiento',
+    )
+    list_select_related = ('orden_servicio', 'pedido_importacion', 'pedido_catalogo')
+    list_per_page = 25
+    compressed_fields = True
     actions = ['verificar_pagos']
+    actions_detail = ['verificar_pago_detalle']
 
-    @admin.display(description='Estado')
+    @display(
+        description='Estado',
+        label={
+            'VERIFICADO': 'success',
+            'PENDIENTE': 'warning',
+            'RECHAZADO': 'danger',
+        },
+    )
     def estado_badge(self, obj):
-        color = 'info'
-        if obj.estado == 'VERIFICADO':
-            color = 'success'
-        elif obj.estado == 'PENDIENTE':
-            color = 'pending'
-        elif obj.estado == 'RECHAZADO':
-            color = 'danger'
-        return format_html('<span class="badge badge-{}">{}</span>', color, obj.get_estado_display())
+        return obj.estado, obj.get_estado_display()
 
-    @action(description="✅ Verificar Pagos Seleccionados")
+    @action(description='Verificar Pagos Seleccionados')
     def verificar_pagos(self, request, queryset):
         pagos_pendientes = queryset.filter(estado='PENDIENTE')
         contador = 0
         for pago in pagos_pendientes:
             pago.estado = 'VERIFICADO'
-            pago.save()  # Usamos save() para disparar los signals
+            pago.save()
             contador += 1
-        
-        self.message_user(request, f"Se han verificado {contador} pagos y actualizado las órdenes correspondientes.")
+        self.message_user(
+            request,
+            f"Se han verificado {contador} pagos y actualizado las órdenes correspondientes.",
+        )
 
+    @action(description='Verificar este pago', icon='check_circle', variant=ActionVariant.PRIMARY)
+    def verificar_pago_detalle(self, request, object_id):
+        pago = get_object_or_404(Pago, pk=object_id)
+        if pago.estado == 'VERIFICADO':
+            self.message_user(request, "Este pago ya se encuentra verificado.", level=messages.INFO)
+        else:
+            pago.estado = 'VERIFICADO'
+            pago.save()
+            self.message_user(request, f"Pago #{pago.pk} verificado con éxito.", level=messages.SUCCESS)
+        return redirect(reverse('admin:inventario_pago_change', args=[object_id]))
+
+    @display(description='Orden / Pedido')
     def get_orden(self, obj):
-        if obj.orden_servicio: return f"Servicio: {obj.orden_servicio.codigo_rastreo}"
-        if obj.pedido_importacion: return f"Importación: {obj.pedido_importacion.codigo_seguimiento}"
-        if obj.pedido_catalogo: return f"Catálogo: {obj.pedido_catalogo.codigo_seguimiento}"
-        return "-"
-    get_orden.short_description = "Orden / Pedido"
+        if obj.orden_servicio_id:
+            url = reverse('admin:inventario_ordenservicio_change', args=[obj.orden_servicio_id])
+            return format_html(
+                '<a href="{}" class="font-medium text-primary-600 hover:underline dark:text-primary-400">Servicio #{}</a>',
+                url,
+                obj.orden_servicio.codigo_rastreo,
+            )
+        if obj.pedido_importacion_id:
+            url = reverse('admin:inventario_pedidoimportacion_change', args=[obj.pedido_importacion_id])
+            return format_html(
+                '<a href="{}" class="font-medium text-primary-600 hover:underline dark:text-primary-400">Importación #{}</a>',
+                url,
+                obj.pedido_importacion.codigo_seguimiento,
+            )
+        if obj.pedido_catalogo_id:
+            url = reverse('admin:inventario_pedidocatalogo_change', args=[obj.pedido_catalogo_id])
+            return format_html(
+                '<a href="{}" class="font-medium text-primary-600 hover:underline dark:text-primary-400">Catálogo #{}</a>',
+                url,
+                obj.pedido_catalogo.codigo_seguimiento,
+            )
+        return '-'
 
+
+# ==============================================================================
+# 5. CLIENTES Y ACCESOS (USUARIOS + PERFIL INTEGRADO CON ESTILO UNFOLD)
+# ==============================================================================
+class CustomUserAdmin(BaseUserAdmin, ModelAdmin):
+    form = UserChangeForm
+    add_form = UserCreationForm
+    change_password_form = AdminPasswordChangeForm
+    inlines = [UserProfileInline]
+    list_display = ('email', 'get_nombre_completo', 'get_telefono', 'is_staff', 'is_active', 'date_joined')
+    list_filter = ('is_staff', 'is_active', 'date_joined')
+    search_fields = ('email', 'username', 'first_name', 'last_name', 'perfil__nombre_completo', 'perfil__telefono')
+    list_select_related = ('perfil',)
+    list_per_page = 25
+    ordering = ('-date_joined',)
+
+    @display(description='Nombre completo')
+    def get_nombre_completo(self, obj):
+        perfil = getattr(obj, 'perfil', None)
+        if perfil and perfil.nombre_completo:
+            return perfil.nombre_completo
+        return obj.get_full_name() or obj.username
+
+    @display(description='Teléfono')
+    def get_telefono(self, obj):
+        perfil = getattr(obj, 'perfil', None)
+        return perfil.telefono if perfil and perfil.telefono else '-'
+
+
+# ==============================================================================
+# 6. REGISTRO DE MODELOS Y PERSONALIZACIÓN DEL PANEL
+# ==============================================================================
+admin.site.unregister(Group)
+admin.site.unregister(User)
+
+admin.site.register(User, CustomUserAdmin)
+admin.site.register(Categoria, CategoriaAdmin)
+admin.site.register(Producto, ProductoAdmin)
+admin.site.register(OrdenServicio, OrdenServicioAdmin)
+admin.site.register(PedidoImportacion, PedidoImportacionAdmin)
+admin.site.register(PedidoCatalogo, PedidoCatalogoAdmin)
 admin.site.register(Pago, PagoAdmin)
 
-# Eliminar la gestión de "Grupos de usuarios" de Django por defecto
-admin.site.unregister(Group)
-
-# Personalización del Panel (Unfold lo hereda y estiliza en la barra superior)
-admin.site.site_header = "MP Tech • Panel de Control"
-admin.site.site_title = "MP Tech Taller"
-admin.site.index_title = "Gestión Interna de Reparaciones"
+admin.site.site_header = "MP Tech"
+admin.site.site_title = "MP Tech Admin"
+admin.site.index_title = "Centro de Operaciones"

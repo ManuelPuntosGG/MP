@@ -10,7 +10,7 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Count, F, Prefetch, Sum
 from django.http import HttpResponse, JsonResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_POST
 from django.views.decorators.csrf import csrf_exempt
 
@@ -45,26 +45,10 @@ def imprimir_ticket(request, pk):
     return render(request, 'imprimir_ticket.html', {'ticket': orden})
 
 
-@login_required
+@staff_member_required
 def dashboard(request):
-    """Panel de analíticas interno. Solo para personal de MP Tech."""
-    return render(request, 'dashboard.html', {
-        'total_productos': Producto.objects.count(),
-        'total_ordenes': OrdenServicio.objects.count(),
-        'ordenes_activas': OrdenServicio.objects.exclude(
-            estado__in=['ENTREGADO', 'CANCELADO']
-        ).count(),
-        'stock_bajo': Producto.objects.filter(stock__lte=5, disponible=True).count(),
-        'ordenes_por_estado': (
-            OrdenServicio.objects
-            .values('estado')
-            .annotate(total=Count('id'))
-            .order_by('estado')
-        ),
-        'categorias_count': Categoria.objects.annotate(
-            total=Count('producto')
-        ).order_by('-total'),
-    })
+    """Redirige al Dashboard operativo integrado dentro del Panel de Administración."""
+    return redirect('admin:index')
 
 
 # ==============================================================================
