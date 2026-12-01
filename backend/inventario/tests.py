@@ -776,6 +776,8 @@ class MetaPublisherTest(TestCase):
             res = sincronizar_en_whatsapp_catalog(self.producto)
             self.assertTrue(res['ok'])
             sent_requests = json.loads(mock_post.call_args.kwargs['data']['requests'])
+            self.assertNotIn('retailer_id', sent_requests[0])
+            self.assertEqual(sent_requests[0]['data']['id'], f'mptech-{self.producto.pk}')
             self.assertEqual(sent_requests[0]['data']['availability'], 'in stock')
             self.assertEqual(sent_requests[0]['data']['inventory'], 5)
             self.assertEqual(sent_requests[0]['data']['price'], '25.00 USD')

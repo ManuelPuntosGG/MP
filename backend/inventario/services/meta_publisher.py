@@ -178,7 +178,9 @@ def _construir_payload_catalogo_whatsapp(producto, eliminar: bool = False) -> di
     if eliminar:
         return {
             "method": "DELETE",
-            "retailer_id": retailer_id,
+            "data": {
+                "id": retailer_id,
+            },
         }
 
     disponible_real = bool(producto.disponible and producto.stock > 0)
@@ -187,6 +189,7 @@ def _construir_payload_catalogo_whatsapp(producto, eliminar: bool = False) -> di
     frontend_url = getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com').rstrip('/')
 
     data_item = {
+        "id": retailer_id,
         "title": (producto.nombre or "Producto MP Tech")[:150],
         "description": (producto.descripcion or producto.nombre or "Producto disponible en MP Tech")[:5000],
         "availability": availability,
@@ -204,10 +207,9 @@ def _construir_payload_catalogo_whatsapp(producto, eliminar: bool = False) -> di
     if producto.categoria_id:
         data_item["product_type"] = producto.categoria.nombre
 
-    # UPDATE con allow_upsert=True (en el payload principal) crea si no existe y actualiza si ya existe
+    # UPDATE con allow_upsert=true crea el ítem si no existe y lo actualiza si ya existe
     return {
         "method": "UPDATE",
-        "retailer_id": retailer_id,
         "data": data_item,
     }
 
