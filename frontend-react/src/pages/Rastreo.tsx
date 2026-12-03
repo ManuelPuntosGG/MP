@@ -4,6 +4,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import PaymentModal from '../components/PaymentModal';
+import SolicitudServicioModal from '../components/servicios/SolicitudServicioModal';
+import { SERVICIOS_ESTANDAR, ServiceTabKey } from '../components/servicios/serviciosData';
 
 const STEPPER_STAGES = [
   { key: 'ESPERANDO', label: 'Espera', iconClass: 'bi bi-hourglass-split' },
@@ -29,6 +31,10 @@ interface Ticket {
   estado: string;
   estado_raw: string;
   equipo: string;
+  tipo_servicio?: string;
+  tipo_servicio_raw?: string;
+  costo_estimado_usd?: number | null;
+  detalles_servicio?: Record<string, any>;
   fecha_ingreso: string;
   falla_reportada: string;
   presupuesto_estado_raw: string;
@@ -38,20 +44,6 @@ interface Ticket {
   tasa_ves: number;
   estado_pago?: 'PENDIENTE' | 'VERIFICADO' | null;
   avances: Avance[];
-}
-
-interface SolicitudExito {
-  codigo: string;
-  cliente_nombre: string;
-  equipo: string;
-}
-
-interface FormErrors {
-  cliente_nombre?: string;
-  cliente_telefono?: string;
-  equipo?: string;
-  falla_reportada?: string;
-  general?: string;
 }
 
 export default function Rastreo() {
@@ -65,31 +57,20 @@ export default function Rastreo() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Solicitud (Registration) Form State
+  // Modal de Solicitud de Servicios
   const [showSolicitar, setShowSolicitar] = useState<boolean>(false);
-  const [clienteNombre, setClienteNombre] = useState<string>('');
-  const [clienteTelefono, setClienteTelefono] = useState<string>('');
-  const [equipo, setEquipo] = useState<string>('');
-  const [fallaReportada, setFallaReportada] = useState<string>('');
-  const [submittingSolicitar, setSubmittingSolicitar] = useState<boolean>(false);
-  const [formErrors, setFormErrors] = useState<FormErrors>({});
-  const [solicitudExito, setSolicitudExito] = useState<SolicitudExito | null>(null);
-  const [copiedCode, setCopiedCode] = useState<boolean>(false);
-  const [copiedShipping, setCopiedShipping] = useState<boolean>(false);
-  const [deliveryMethod, setDeliveryMethod] = useState<'taller' | 'envio' | null>(null);
+  const [selectedServiceTab, setSelectedServiceTab] = useState<ServiceTabKey>('DIAGNOSTICO');
 
-  // Confirmación integrada de presupuesto (evita window.confirm y alert)
+  // Confirmación integrada de presupuesto
   const [confirmingReject, setConfirmingReject] = useState<boolean>(false);
   const [presupuestoLoading, setPresupuestoLoading] = useState<boolean>(false);
   const [presupuestoError, setPresupuestoError] = useState<string | null>(null);
 
-  // Lightbox State
+  // Lightbox & Modal Pago
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
-
-  // Modal Pago State
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState<boolean>(false);
 
-  // Leer código de la URL (?codigo=XXX o ?solicitar=true) al montar
+  // Leer código de la URL (?codigo=XXX, ?solicitar=true, ?servicio=...) al montar
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const codeParam = params.get('codigo');
@@ -100,47 +81,43 @@ export default function Rastreo() {
     } else {
       setTicket(null);
     }
+
+    const servicioParam = (params.get('servicio') || '').toUpperCase();
+    const mapaParam: Record<string, ServiceTabKey> = {
+      DIAGNOSTICO: 'DIAGNOSTICO',
+      MANTENIMIENTO: 'MANTENIMIENTO',
+      SOFTWARE: 'SOFTWARE',
+      FORMATEO: 'SOFTWARE',
+      ARMADO: 'ARMADO_UPGRADE',
+      UPGRADE: 'ARMADO_UPGRADE',
+      ARMADO_UPGRADE: 'ARMADO_UPGRADE',
+    };
+    if (servicioParam && mapaParam[servicioParam]) {
+      setSelectedServiceTab(mapaParam[servicioParam]);
+    }
     if (params.get('solicitar') === 'true') {
       setShowSolicitar(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search]);
 
-  // Cargar datos por defecto del usuario autenticado en el formulario
+  // Cerrar lightbox con Escape
   useEffect(() => {
-    if (user && !showSolicitar) {
-      setClienteNombre(user.nombre_completo || '');
-      setClienteTelefono(user.telefono || '');
-    }
-  }, [user, showSolicitar]);
-
-  // Cerrar modales con Escape y bloquear scroll de fondo (fixing-accessibility)
-  useEffect(() => {
-    const isModalOpen = showSolicitar || Boolean(solicitudExito) || Boolean(lightboxImg);
-    if (!isModalOpen) return;
-
+    if (!lightboxImg) return;
     const originalOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (lightboxImg) {
-          setLightboxImg(null);
-        } else {
-          setShowSolicitar(false);
-          setSolicitudExito(null);
-        }
-      }
+      if (e.key === 'Escape') setLightboxImg(null);
     };
-
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = originalOverflow;
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showSolicitar, solicitudExito, lightboxImg]);
+  }, [lightboxImg]);
 
-  // Polling de 30 segundos si el ticket está activo (no entregado ni cancelado)
+  // Polling de 30 segundos si el ticket está activo
   useEffect(() => {
     if (!ticket) return;
     const isTerminated = ticket.estado_raw === 'ENTREGADO' || ticket.estado_raw === 'CANCELADO';
@@ -185,42 +162,9 @@ export default function Rastreo() {
     navigate(`?codigo=${codeClean}`);
   };
 
-  const handleSolicitar = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setSubmittingSolicitar(true);
-    setFormErrors({});
-    setSolicitudExito(null);
-    setDeliveryMethod(null);
-
-    try {
-      const response = await api.post('/solicitar-reparacion/', {
-        cliente_nombre: clienteNombre,
-        cliente_telefono: clienteTelefono,
-        equipo,
-        falla_reportada: fallaReportada,
-      });
-
-      if (response.data.success) {
-        if (user) refreshUser();
-        setSolicitudExito({
-          codigo: response.data.codigo,
-          cliente_nombre: response.data.cliente_nombre,
-          equipo: response.data.equipo,
-        });
-        setEquipo('');
-        setFallaReportada('');
-      }
-    } catch (err: any) {
-      if (err.response?.data?.errors) {
-        setFormErrors(err.response.data.errors);
-      } else {
-        setFormErrors({
-          general: err.response?.data?.error || 'Error al registrar la solicitud de reparación.',
-        });
-      }
-    } finally {
-      setSubmittingSolicitar(false);
-    }
+  const abrirModalServicio = (tab: ServiceTabKey) => {
+    setSelectedServiceTab(tab);
+    setShowSolicitar(true);
   };
 
   const handleResponderPresupuesto = async (accion: 'aprobar' | 'rechazar') => {
@@ -258,78 +202,87 @@ export default function Rastreo() {
     <div className="relative overflow-hidden pb-16">
       {/* Background glow */}
       <div
-        className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-80 bg-primary-600/8 dark:bg-primary-600/12 blur-3xl rounded-full pointer-events-none"
+        className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-2xl h-80 bg-primary-600/8 dark:bg-primary-600/12 blur-3xl rounded-full pointer-events-none"
         aria-hidden="true"
       />
 
       <div className="relative max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8 animate-fade-in">
         {/* Cabecera */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between mb-6 gap-4">
+        <div className="flex flex-col md:flex-row md:items-end justify-between mb-7 gap-4">
           <div>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800 text-[11px] font-bold text-gray-600 dark:text-gray-300 shadow-xs mb-3">
+              <span className="w-2 h-2 rounded-full bg-primary-600" aria-hidden="true" />
+              <span>Laboratorio Técnico &amp; Soporte Especializado</span>
+            </div>
             <h1 className="text-3xl md:text-4xl font-black tracking-tight text-gray-900 dark:text-white">
-              Órdenes de <span className="text-primary-600 dark:text-primary-400">Servicio</span>
+              Servicios y <span className="text-primary-600 dark:text-primary-400">Rastreo</span>
             </h1>
-            <p className="text-gray-500 dark:text-gray-400 text-sm mt-1.5 font-medium">
-              Consulta el estatus de tu equipo en laboratorio, revisa diagnósticos y aprueba presupuestos en línea.
+            <p className="text-gray-500 dark:text-gray-400 text-sm mt-1.5 font-medium max-w-2xl">
+              Conoce nuestros servicios técnicos estándar con precios transparentes, registra tu equipo en línea o consulta el progreso en tiempo real con tu código de ticket.
             </p>
           </div>
           {!ticket && (
             <button
               type="button"
-              onClick={() => {
-                setShowSolicitar(true);
-                setSolicitudExito(null);
-              }}
-              className="self-start md:self-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 border border-primary-100 dark:border-primary-900/50 hover:bg-primary-600 hover:text-white dark:hover:bg-primary-600 dark:hover:text-white text-xs sm:text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+              onClick={() => abrirModalServicio('DIAGNOSTICO')}
+              className="self-start md:self-auto inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-primary-600 hover:bg-primary-500 text-white shadow-sm shadow-primary-600/20 text-xs sm:text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
             >
               <i className="bi bi-file-earmark-plus" aria-hidden="true"></i>
-              Registrar Nuevo Equipo
+              Solicitar Servicio Técnico
             </button>
           )}
         </div>
 
-        {/* 1. Panel de Consulta Inicial (Buscar o Seleccionar Orden) */}
+        {/* 1. Vista Principal (Rastreo + Catálogo de Servicios Estándar) */}
         {!ticket && (
-          <div className="max-w-3xl mx-auto mt-4 space-y-6">
-            <div className="bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800 rounded-3xl p-6 sm:p-8 shadow-sm animate-scale-in">
-              <div className="text-center mb-6">
-                <div className="w-12 h-12 rounded-2xl bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 flex items-center justify-center mx-auto mb-3 border border-primary-100 dark:border-primary-900/50">
-                  <i className="bi bi-search text-lg" aria-hidden="true"></i>
+          <div className="space-y-10">
+            {/* Buscador de Orden + Órdenes Recientes */}
+            <section
+              aria-label="Rastrear orden por código"
+              className="bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800 rounded-3xl p-5 sm:p-7 shadow-sm"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                <div className="lg:max-w-md">
+                  <div className="flex items-center gap-2.5 mb-1.5">
+                    <span className="w-9 h-9 rounded-xl bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 flex items-center justify-center border border-primary-100 dark:border-primary-900/50">
+                      <i className="bi bi-search text-sm" aria-hidden="true"></i>
+                    </span>
+                    <h2 className="text-lg font-black text-gray-900 dark:text-white">
+                      Rastrear Orden en Vivo
+                    </h2>
+                  </div>
+                  <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 font-medium">
+                    ¿Ya ingresaste un equipo? Escribe el código de tu ticket para ver avances, fotos y presupuesto.
+                  </p>
                 </div>
-                <h2 className="text-lg font-black text-gray-900 dark:text-white">
-                  Rastrear Orden por Código
-                </h2>
-                <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-1 font-medium">
-                  Ingresa el código único entregado en tu ticket o pre-registro web.
-                </p>
-              </div>
 
-              <form onSubmit={handleBuscar} className="flex flex-col sm:flex-row gap-3">
-                <input
-                  type="text"
-                  required
-                  aria-label="Código de rastreo"
-                  value={buscarCodigo}
-                  onChange={(e) => setBuscarCodigo(e.target.value.toUpperCase())}
-                  className="flex-grow bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl px-4 py-3 text-gray-900 dark:text-white placeholder-gray-400 font-mono font-bold tracking-widest text-center uppercase tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus:border-primary-500 transition-colors"
-                  placeholder="Ej. SRV-1234"
-                />
-                <button
-                  type="submit"
-                  disabled={loading || !buscarCodigo.trim()}
-                  className="bg-primary-600 hover:bg-primary-500 text-white font-bold py-3 px-6 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-primary-500 dark:focus-visible:ring-offset-gray-900 disabled:opacity-50"
-                >
-                  {loading ? (
-                    <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                    </svg>
-                  ) : (
-                    <i className="bi bi-search text-sm" aria-hidden="true"></i>
-                  )}
-                  <span>Consultar</span>
-                </button>
-              </form>
+                <form onSubmit={handleBuscar} className="flex flex-col sm:flex-row gap-2.5 flex-1 lg:max-w-lg">
+                  <input
+                    type="text"
+                    required
+                    aria-label="Código de rastreo"
+                    value={buscarCodigo}
+                    onChange={(e) => setBuscarCodigo(e.target.value.toUpperCase())}
+                    className="flex-grow bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl px-4 py-3 text-gray-900 dark:text-white placeholder-gray-400 font-mono font-bold tracking-widest text-center sm:text-left uppercase tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus:border-primary-500 transition-colors"
+                    placeholder="Ej. A1B2C3D4"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading || !buscarCodigo.trim()}
+                    className="bg-primary-600 hover:bg-primary-500 text-white font-bold py-3 px-6 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-primary-500 dark:focus-visible:ring-offset-gray-900 disabled:opacity-50 shrink-0"
+                  >
+                    {loading ? (
+                      <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                      </svg>
+                    ) : (
+                      <i className="bi bi-search text-sm" aria-hidden="true"></i>
+                    )}
+                    <span>Consultar</span>
+                  </button>
+                </form>
+              </div>
 
               {error && (
                 <div
@@ -343,17 +296,17 @@ export default function Rastreo() {
 
               {/* Acceso directo a órdenes del usuario autenticado */}
               {user && orders.ordenes && orders.ordenes.length > 0 && (
-                <div className="mt-6 pt-6 border-t border-gray-100 dark:border-gray-800">
+                <div className="mt-5 pt-5 border-t border-gray-100 dark:border-gray-800">
                   <p className="text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-3">
                     Tus órdenes recientes ({orders.ordenes.length})
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {orders.ordenes.slice(0, 4).map((o) => (
                       <button
                         key={o.codigo}
                         type="button"
                         onClick={() => navigate(`?codigo=${o.codigo}`)}
-                        className="flex items-center justify-between p-3 rounded-xl bg-gray-50 dark:bg-gray-950 hover:bg-primary-50/50 dark:hover:bg-primary-950/20 border border-gray-200/70 dark:border-gray-800 hover:border-primary-300 dark:hover:border-primary-800 transition-colors text-left group"
+                        className="flex items-center justify-between p-3 rounded-xl bg-gray-50 dark:bg-gray-950 hover:bg-primary-50/50 dark:hover:bg-primary-950/20 border border-gray-200/70 dark:border-gray-800 hover:border-primary-300 dark:hover:border-primary-800 transition-colors text-left"
                       >
                         <div className="min-w-0 pr-2">
                           <span className="font-mono text-xs font-black text-primary-600 dark:text-primary-400 block tabular-nums">
@@ -371,342 +324,103 @@ export default function Rastreo() {
                   </div>
                 </div>
               )}
+            </section>
 
-              <div className="mt-6 pt-6 border-t border-gray-100 dark:border-gray-800 text-center">
-                <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mb-3 font-medium">
-                  ¿Deseas ingresar un equipo al laboratorio para revisión o reparación?
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSolicitar(true);
-                    setSolicitudExito(null);
-                  }}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 text-xs sm:text-sm font-bold text-gray-700 dark:text-gray-300 hover:bg-primary-50 dark:hover:bg-primary-950/30 hover:border-primary-200 dark:hover:border-primary-900/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-                >
-                  <i className="bi bi-tools" aria-hidden="true"></i> Solicitar Reparación en Línea
-                </button>
+            {/* Catálogo Informativo de los 4 Servicios Estándar */}
+            <section aria-label="Nuestros servicios técnicos estándar" className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  <h2 className="text-2xl font-black text-gray-900 dark:text-white tracking-tight">
+                    Nuestros <span className="text-primary-600 dark:text-primary-400">Servicios Estándar</span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 font-medium mt-1">
+                    Selecciona el procedimiento que necesitas para ver requisitos, estimar tu tarifa y generar tu orden al instante.
+                  </p>
+                </div>
               </div>
-            </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {SERVICIOS_ESTANDAR.map((servicio) => (
+                  <article
+                    key={servicio.key}
+                    className="bg-white dark:bg-gray-900 border border-gray-200/80 dark:border-gray-800 rounded-3xl overflow-hidden shadow-sm hover:border-primary-300 dark:hover:border-primary-800/70 transition-colors duration-200 flex flex-col group"
+                  >
+                    {/* Imagen de referencia con badge de precio */}
+                    <div className="relative h-48 sm:h-52 overflow-hidden bg-gray-900">
+                      <img
+                        src={servicio.imagen}
+                        alt={servicio.imagenAlt}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
+                      <div
+                        className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent"
+                        aria-hidden="true"
+                      />
+                      <span className="absolute top-3.5 right-3.5 px-3 py-1 rounded-full bg-primary-600 text-white text-xs font-black tracking-wide shadow-md tabular-nums">
+                        {servicio.precioBadge}
+                      </span>
+                      <div className="absolute bottom-3.5 left-4 right-4 flex items-center gap-2.5 text-white">
+                        <span className="w-9 h-9 rounded-xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center shrink-0">
+                          <i className={`bi ${servicio.icono} text-base`} aria-hidden="true"></i>
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="text-lg font-black leading-tight truncate">
+                            {servicio.titulo}
+                          </h3>
+                          <p className="text-xs text-gray-200 font-medium truncate">
+                            {servicio.subtitulo}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Procedimiento, beneficios y CTA */}
+                    <div className="p-5 sm:p-6 flex flex-col flex-1 justify-between gap-5">
+                      <div className="space-y-4">
+                        <p className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed font-medium text-pretty">
+                          {servicio.descripcion}
+                        </p>
+
+                        <ul className="space-y-2">
+                          {servicio.beneficios.map((item, idx) => (
+                            <li key={idx} className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-400 font-medium">
+                              <i className="bi bi-check-circle-fill text-emerald-500 mt-0.5 shrink-0" aria-hidden="true"></i>
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => abrirModalServicio(servicio.key)}
+                        className="w-full py-3 px-4 rounded-xl bg-primary-50 dark:bg-primary-950/30 text-primary-600 dark:text-primary-400 border border-primary-100 dark:border-primary-900/50 hover:bg-primary-600 hover:text-white dark:hover:bg-primary-600 dark:hover:text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+                      >
+                        <span>{servicio.ctaLabel}</span>
+                        <i className="bi bi-arrow-right" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
           </div>
         )}
 
-        {/* Modal del Formulario de nueva solicitud de reparación o Éxito */}
-        {(showSolicitar || solicitudExito) &&
-          createPortal(
-            <div
-              onClick={() => {
-                setShowSolicitar(false);
-                setSolicitudExito(null);
-              }}
-              className="fixed inset-0 bg-black/65 backdrop-blur-sm z-[9999] flex items-center justify-center p-4 animate-fade-in"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="solicitud-modal-title"
-            >
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl relative max-h-[90dvh] overflow-y-auto flex flex-col animate-scale-in"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSolicitar(false);
-                    setSolicitudExito(null);
-                  }}
-                  aria-label="Cerrar modal"
-                  className="absolute top-4 right-4 w-9 h-9 flex items-center justify-center text-gray-400 hover:text-gray-900 dark:hover:text-white rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 z-10"
-                >
-                  <i className="bi bi-x-lg text-sm" aria-hidden="true"></i>
-                </button>
-
-                {showSolicitar && !solicitudExito && (
-                  <div className="mt-1">
-                    <h2 id="solicitud-modal-title" className="text-xl font-black text-gray-900 dark:text-white mb-1.5">
-                      Solicitar <span className="text-primary-600 dark:text-primary-400">Reparación</span>
-                    </h2>
-                    <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mb-5 leading-relaxed font-medium">
-                      Completa los datos técnicos del equipo para pre-registrarlo. Obtendrás un código de seguimiento inmediato.
-                    </p>
-
-                    <form onSubmit={handleSolicitar} className="space-y-4" noValidate>
-                      <div>
-                        <label htmlFor="clienteNombre" className="block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
-                          Nombre completo del cliente
-                        </label>
-                        <input
-                          id="clienteNombre"
-                          type="text"
-                          autoComplete="name"
-                          required
-                          value={clienteNombre}
-                          onChange={(e) => setClienteNombre(e.target.value)}
-                          className="w-full bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus:border-primary-500 font-medium"
-                          placeholder="Ej. Juan Pérez"
-                        />
-                        {formErrors.cliente_nombre && (
-                          <p className="text-xs text-red-500 mt-1 font-bold" role="alert">
-                            {formErrors.cliente_nombre}
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <label htmlFor="clienteTelefono" className="block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
-                          WhatsApp / Teléfono de contacto
-                        </label>
-                        <input
-                          id="clienteTelefono"
-                          type="tel"
-                          autoComplete="tel"
-                          required
-                          value={clienteTelefono}
-                          onChange={(e) => setClienteTelefono(e.target.value)}
-                          className="w-full bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus:border-primary-500 font-medium tabular-nums"
-                          placeholder="Ej. 04241234567"
-                        />
-                        {formErrors.cliente_telefono && (
-                          <p className="text-xs text-red-500 mt-1 font-bold" role="alert">
-                            {formErrors.cliente_telefono}
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <label htmlFor="equipo" className="block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
-                          Modelo de Equipo o Componente
-                        </label>
-                        <input
-                          id="equipo"
-                          type="text"
-                          required
-                          value={equipo}
-                          onChange={(e) => setEquipo(e.target.value)}
-                          className="w-full bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus:border-primary-500 font-medium"
-                          placeholder="Ej. Laptop Asus ROG Strix / RTX 3070 EVGA"
-                        />
-                        {formErrors.equipo && (
-                          <p className="text-xs text-red-500 mt-1 font-bold" role="alert">
-                            {formErrors.equipo}
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <label htmlFor="fallaReportada" className="block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
-                          Descripción de la falla
-                        </label>
-                        <textarea
-                          id="fallaReportada"
-                          required
-                          rows={3}
-                          value={fallaReportada}
-                          onChange={(e) => setFallaReportada(e.target.value)}
-                          className="w-full bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus:border-primary-500 font-medium resize-y"
-                          placeholder="Describe detalladamente el síntoma o problema que presenta el equipo..."
-                        />
-                        {formErrors.falla_reportada && (
-                          <p className="text-xs text-red-500 mt-1 font-bold" role="alert">
-                            {formErrors.falla_reportada}
-                          </p>
-                        )}
-                      </div>
-
-                      {formErrors.general && (
-                        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 text-xs font-bold" role="alert">
-                          {formErrors.general}
-                        </div>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={submittingSolicitar}
-                        className="w-full py-3.5 bg-primary-600 hover:bg-primary-500 text-white font-bold rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center justify-center gap-2 text-sm mt-2"
-                      >
-                        {submittingSolicitar ? 'Registrando solicitud...' : 'Generar Orden de Servicio'}
-                      </button>
-                    </form>
-                  </div>
-                )}
-
-                {/* Éxito de pre-registro */}
-                {solicitudExito && (
-                  <div className="text-left mt-2 tabular-nums">
-                    <div className="text-center mb-5">
-                      <div className="w-14 h-14 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-500 rounded-2xl flex items-center justify-center mx-auto mb-3 border border-emerald-200/60 dark:border-emerald-900/50">
-                        <i className="bi bi-check-lg text-2xl" aria-hidden="true"></i>
-                      </div>
-                      <h2 id="solicitud-modal-title" className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white mb-1.5">
-                        ¡Solicitud Registrada!
-                      </h2>
-                      <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 leading-relaxed font-medium">
-                        Hola <strong className="text-gray-800 dark:text-gray-200">{solicitudExito.cliente_nombre}</strong>, hemos pre-registrado tu <strong className="text-gray-800 dark:text-gray-200">{solicitudExito.equipo}</strong>.
-                      </p>
-                    </div>
-
-                    {/* Código destacado */}
-                    <div className="text-center mb-5">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1.5">
-                        Código Único de Rastreo
-                      </p>
-                      <div className="flex items-center justify-center gap-2 max-w-xs mx-auto bg-primary-50/70 dark:bg-primary-950/30 border border-primary-100 dark:border-primary-900/50 rounded-2xl p-3">
-                        <span className="font-mono text-2xl font-black tracking-widest text-primary-600 dark:text-primary-400">
-                          {solicitudExito.codigo}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(solicitudExito.codigo);
-                            setCopiedCode(true);
-                            setTimeout(() => setCopiedCode(false), 2000);
-                          }}
-                          className="p-2 hover:bg-primary-100 dark:hover:bg-primary-900/50 rounded-xl text-primary-600 dark:text-primary-400 transition-colors"
-                          title="Copiar código"
-                          aria-label="Copiar código de rastreo"
-                        >
-                          <i className={`bi ${copiedCode ? 'bi-check2 text-emerald-500' : 'bi-clipboard'}`} aria-hidden="true"></i>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Caja siguiente paso */}
-                    <div className="bg-gray-50 dark:bg-gray-950/50 border border-gray-200/80 dark:border-gray-800 rounded-2xl p-4 mb-5">
-                      <div className="flex items-center gap-2 font-bold text-gray-900 dark:text-white mb-2 text-sm">
-                        <i className="bi bi-box-seam text-primary-600 dark:text-primary-400" aria-hidden="true"></i>
-                        ¿Cómo entregarás tu equipo?
-                      </div>
-
-                      <div className="space-y-2 mt-3">
-                        {/* Opción 1: Taller */}
-                        <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-white dark:bg-gray-900">
-                          <button
-                            type="button"
-                            onClick={() => setDeliveryMethod(deliveryMethod === 'taller' ? null : 'taller')}
-                            aria-expanded={deliveryMethod === 'taller'}
-                            className={`w-full flex items-center justify-between p-3 text-xs sm:text-sm font-bold text-left transition-colors ${
-                              deliveryMethod === 'taller'
-                                ? 'text-primary-600 dark:text-primary-400 bg-primary-50/30 dark:bg-primary-950/20'
-                                : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/40'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2">
-                              <i className="bi bi-shop" aria-hidden="true"></i> Llevar personalmente al Taller (Naguanagua)
-                            </span>
-                            <i className={`bi bi-chevron-down transition-transform duration-200 ${deliveryMethod === 'taller' ? 'rotate-180' : ''}`} aria-hidden="true"></i>
-                          </button>
-                          {deliveryMethod === 'taller' && (
-                            <div className="p-3.5 border-t border-gray-100 dark:border-gray-800 animate-slide-down">
-                              <p className="text-xs text-gray-600 dark:text-gray-400 leading-relaxed mb-3 font-medium">
-                                Ubicados en Carabobo, Naguanagua, Sector Tazajal, Res. Terrazas de Monte Alegre 1.
-                              </p>
-                              <a
-                                href="https://maps.app.goo.gl/qnHXg1ArB95j4iq4A"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 rounded-xl text-xs font-bold border border-primary-100 dark:border-primary-900/50"
-                              >
-                                <i className="bi bi-geo-alt-fill" aria-hidden="true"></i> Abrir ubicación en Google Maps
-                              </a>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Opción 2: Envío */}
-                        <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden bg-white dark:bg-gray-900">
-                          <button
-                            type="button"
-                            onClick={() => setDeliveryMethod(deliveryMethod === 'envio' ? null : 'envio')}
-                            aria-expanded={deliveryMethod === 'envio'}
-                            className={`w-full flex items-center justify-between p-3 text-xs sm:text-sm font-bold text-left transition-colors ${
-                              deliveryMethod === 'envio'
-                                ? 'text-primary-600 dark:text-primary-400 bg-primary-50/30 dark:bg-primary-950/20'
-                                : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/40'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2">
-                              <i className="bi bi-truck" aria-hidden="true"></i> Envío Nacional (MRW / Tealca / Zoom)
-                            </span>
-                            <i className={`bi bi-chevron-down transition-transform duration-200 ${deliveryMethod === 'envio' ? 'rotate-180' : ''}`} aria-hidden="true"></i>
-                          </button>
-                          {deliveryMethod === 'envio' && (
-                            <div className="p-3.5 border-t border-gray-100 dark:border-gray-800 space-y-3 animate-slide-down">
-                              <div className="bg-gray-50 dark:bg-gray-950 border border-gray-200/80 dark:border-gray-800 rounded-xl p-3 relative">
-                                <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1.5">
-                                  Datos del Receptor
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const datosTexto =
-                                      'Receptor: Manuel García\nCédula: V-29685051\nTeléfono: 04245022292\nDestino: Valencia';
-                                    navigator.clipboard.writeText(datosTexto);
-                                    setCopiedShipping(true);
-                                    setTimeout(() => setCopiedShipping(false), 2000);
-                                  }}
-                                  className="absolute top-2.5 right-2.5 text-xs font-bold px-2.5 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 flex items-center gap-1"
-                                >
-                                  <i className={`bi ${copiedShipping ? 'bi-check2 text-emerald-500' : 'bi-files'}`} aria-hidden="true"></i>
-                                  <span>{copiedShipping ? 'Copiado' : 'Copiar'}</span>
-                                </button>
-                                <div className="space-y-0.5 text-xs text-gray-700 dark:text-gray-300 font-medium">
-                                  <p><strong className="text-gray-900 dark:text-white">Nombre:</strong> Manuel García</p>
-                                  <p><strong className="text-gray-900 dark:text-white">Cédula:</strong> V-29685051</p>
-                                  <p><strong className="text-gray-900 dark:text-white">Teléfono:</strong> 04245022292</p>
-                                </div>
-                              </div>
-
-                              <div className="space-y-1.5 text-xs text-gray-600 dark:text-gray-400">
-                                <p><strong className="text-gray-900 dark:text-white">MRW (Recomendada):</strong> Cód. 0816000 — Av. Bolívar Norte, Valencia</p>
-                                <p><strong className="text-gray-900 dark:text-white">Tealca:</strong> Zona Industrial Norte 5208, Valencia</p>
-                                <p><strong className="text-gray-900 dark:text-white">Zoom:</strong> Aliado ZOOM Omega Colors, Valencia</p>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <a
-                        href={`https://wa.me/584245022292?text=${encodeURIComponent(
-                          `Hola MP Tech, acabo de registrar una solicitud de soporte técnico. Código: ${solicitudExito.codigo}, Cliente: ${solicitudExito.cliente_nombre}, Equipo: ${solicitudExito.equipo}`
-                        )}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-3.5 flex items-center justify-center gap-2 w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition-colors text-xs sm:text-sm"
-                      >
-                        <i className="bi bi-whatsapp" aria-hidden="true"></i> Notificar Envío o Entrega por WhatsApp
-                      </a>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBuscarCodigo(solicitudExito.codigo);
-                          navigate(`?codigo=${solicitudExito.codigo}`);
-                          setSolicitudExito(null);
-                          setShowSolicitar(false);
-                        }}
-                        className="flex-1 py-3 bg-primary-600 hover:bg-primary-500 text-white font-bold rounded-xl transition-colors text-xs sm:text-sm"
-                      >
-                        Ver Estado de mi Orden
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSolicitudExito(null);
-                          setShowSolicitar(false);
-                        }}
-                        className="py-3 px-5 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl font-bold transition-colors text-xs sm:text-sm"
-                      >
-                        Cerrar
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>,
-            document.body
-          )}
+        {/* Modal Especializado de Solicitud de Servicios */}
+        <SolicitudServicioModal
+          isOpen={showSolicitar}
+          initialTab={selectedServiceTab}
+          user={user}
+          onClose={() => setShowSolicitar(false)}
+          onSuccessRefreshUser={() => refreshUser()}
+          onTrackCode={(codigo) => {
+            setBuscarCodigo(codigo);
+            setShowSolicitar(false);
+            navigate(`?codigo=${codigo}`);
+          }}
+        />
 
         {/* 2. Detalle del Ticket Encontrado */}
         {ticket && (
@@ -722,7 +436,7 @@ export default function Rastreo() {
                 className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-gray-500 hover:text-primary-600 dark:hover:text-primary-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 rounded-lg px-2 py-1 -ml-2"
               >
                 <i className="bi bi-arrow-left" aria-hidden="true"></i>
-                Consultar otra orden
+                Volver a Servicios y Rastreo
               </button>
 
               {!['ENTREGADO', 'CANCELADO'].includes(ticket.estado_raw) && (
@@ -739,7 +453,7 @@ export default function Rastreo() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-gray-100 dark:border-gray-800 mb-6 gap-3">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-primary-600 dark:text-primary-400">
-                    Orden de Servicio Técnico
+                    {ticket.tipo_servicio || 'Orden de Servicio Técnico'}
                   </span>
                   <h2 className="text-2xl font-black text-gray-900 dark:text-white mt-0.5 font-mono">
                     {ticket.codigo}
@@ -841,8 +555,8 @@ export default function Rastreo() {
                 </div>
               )}
 
-              {/* Resumen del Dispositivo */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-gray-50 dark:bg-gray-950/50 border border-gray-200/60 dark:border-gray-800 p-5 rounded-2xl mb-6">
+              {/* Resumen del Dispositivo y Servicio */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-gray-50 dark:bg-gray-950/50 border border-gray-200/60 dark:border-gray-800 p-5 rounded-2xl mb-6">
                 <div className="flex items-start gap-3">
                   <div className="w-9 h-9 rounded-xl bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 flex items-center justify-center shrink-0">
                     <i className="bi bi-cpu text-base" aria-hidden="true"></i>
@@ -873,16 +587,43 @@ export default function Rastreo() {
                     </span>
                   </div>
                 </div>
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 flex items-center justify-center shrink-0">
+                    <i className="bi bi-tag text-base" aria-hidden="true"></i>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                      Estimado Inicial Referencial
+                    </span>
+                    <span className="text-sm font-bold text-gray-900 dark:text-white mt-0.5 block">
+                      {ticket.costo_estimado_usd !== null && ticket.costo_estimado_usd !== undefined
+                        ? `$${ticket.costo_estimado_usd.toFixed(2)} USD`
+                        : 'Sujeto a diagnóstico ($0–$5)'}
+                    </span>
+                  </div>
+                </div>
               </div>
 
-              {/* Falla Declarada */}
-              <div className="border border-gray-200/80 dark:border-gray-800 rounded-2xl p-5 mb-6">
-                <h3 className="flex items-center gap-2 text-xs font-bold text-gray-900 dark:text-white uppercase tracking-wider mb-2">
-                  <i className="bi bi-exclamation-triangle-fill text-amber-500 text-sm" aria-hidden="true"></i> Síntoma / Falla Reportada
+              {/* Detalle / Falla Declarada */}
+              <div className="border border-gray-200/80 dark:border-gray-800 rounded-2xl p-5 mb-6 space-y-3">
+                <h3 className="flex items-center gap-2 text-xs font-bold text-gray-900 dark:text-white uppercase tracking-wider">
+                  <i className="bi bi-clipboard-check text-primary-600 dark:text-primary-400 text-sm" aria-hidden="true"></i> Detalle de Solicitud / Falla Reportada
                 </h3>
                 <p className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed font-medium">
                   {ticket.falla_reportada || 'Sin descripción adicional.'}
                 </p>
+                {ticket.detalles_servicio && Array.isArray(ticket.detalles_servicio.componentes) && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {ticket.detalles_servicio.componentes.map((c: any) => (
+                      <span
+                        key={c.code}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary-50 dark:bg-primary-950/30 border border-primary-100 dark:border-primary-900/50 text-xs font-bold text-primary-700 dark:text-primary-300"
+                      >
+                        {c.nombre} (${Number(c.precio).toFixed(2)})
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Relación de Presupuesto */}
@@ -935,7 +676,7 @@ export default function Rastreo() {
                         {!confirmingReject ? (
                           <>
                             <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed font-medium">
-                              Aprueba el presupuesto para iniciar la reparación de tu equipo, o recházalo para retirarlo sin cargos.
+                              Aprueba el presupuesto para iniciar la ejecución de tu servicio, o recházalo para retirarlo sin cargos adicionales de reparación.
                             </p>
                             <div className="flex flex-col sm:flex-row gap-2.5">
                               <button

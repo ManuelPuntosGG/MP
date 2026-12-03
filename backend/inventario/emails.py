@@ -152,28 +152,30 @@ def enviar_email_cambio_estado_importacion(pedido, estado_anterior):
 # ==============================================================================
 
 def enviar_email_nueva_reparacion(orden):
-    """Notifica al cliente logueado la apertura de su orden de servicio técnico."""
-    if not orden.usuario or not orden.usuario.email:
+    """Notifica al cliente (logueado o invitado con correo) la apertura de su orden."""
+    destinatario = orden.email_notificacion
+    if not destinatario:
         return
 
-    cliente_nombre = _obtener_nombre_cliente(orden.usuario, orden.cliente_nombre)
-    asunto = f"🔧 Solicitud de Reparación #{orden.codigo_rastreo} ({orden.equipo}) - MP Tech"
+    cliente_nombre = orden.cliente_nombre or _obtener_nombre_cliente(orden.usuario)
+    asunto = f"🔧 Solicitud de {orden.get_tipo_servicio_display()} #{orden.codigo_rastreo} - MP Tech"
     contexto = {
         'subject': asunto,
         'cliente_nombre': cliente_nombre,
         'orden': orden,
     }
-    _enviar_email_async(asunto, 'emails/cliente_reparacion_nueva.html', contexto, orden.usuario.email)
+    _enviar_email_async(asunto, 'emails/cliente_reparacion_nueva.html', contexto, destinatario)
 
 
 def enviar_email_cambio_estado_reparacion(orden, estado_anterior):
-    """Notifica al cliente logueado cuando su orden avanza de etapa en el taller."""
-    if not orden.usuario or not orden.usuario.email:
+    """Notifica al cliente cuando su orden avanza de etapa en el taller."""
+    destinatario = orden.email_notificacion
+    if not destinatario:
         return
     if orden.estado == estado_anterior:
         return
 
-    cliente_nombre = _obtener_nombre_cliente(orden.usuario, orden.cliente_nombre)
+    cliente_nombre = orden.cliente_nombre or _obtener_nombre_cliente(orden.usuario)
     asunto = f"⚙️ Estado de Reparación #{orden.codigo_rastreo} ({orden.get_estado_display()}) - MP Tech"
     contexto = {
         'subject': asunto,
@@ -181,16 +183,17 @@ def enviar_email_cambio_estado_reparacion(orden, estado_anterior):
         'orden': orden,
         'estado_anterior': estado_anterior,
     }
-    _enviar_email_async(asunto, 'emails/cliente_reparacion_estado.html', contexto, orden.usuario.email)
+    _enviar_email_async(asunto, 'emails/cliente_reparacion_estado.html', contexto, destinatario)
 
 
 def enviar_email_nuevo_avance_reparacion(avance):
-    """Notifica al cliente logueado cuando el técnico registra una nota de bitácora."""
+    """Notifica al cliente cuando el técnico registra una nota de bitácora."""
     orden = avance.orden
-    if not orden.usuario or not orden.usuario.email:
+    destinatario = orden.email_notificacion
+    if not destinatario:
         return
 
-    cliente_nombre = _obtener_nombre_cliente(orden.usuario, orden.cliente_nombre)
+    cliente_nombre = orden.cliente_nombre or _obtener_nombre_cliente(orden.usuario)
     asunto = f"🔬 Nuevo Avance Técnico en Ticket #{orden.codigo_rastreo} - MP Tech"
     contexto = {
         'subject': asunto,
@@ -198,15 +201,16 @@ def enviar_email_nuevo_avance_reparacion(avance):
         'avance': avance,
         'orden': orden,
     }
-    _enviar_email_async(asunto, 'emails/cliente_reparacion_avance.html', contexto, orden.usuario.email)
+    _enviar_email_async(asunto, 'emails/cliente_reparacion_avance.html', contexto, destinatario)
 
 
 def enviar_email_presupuesto_reparacion(orden):
-    """Notifica al cliente logueado cuando se emite un presupuesto pendiente por aprobar."""
-    if not orden.usuario or not orden.usuario.email:
+    """Notifica al cliente cuando se emite un presupuesto pendiente por aprobar."""
+    destinatario = orden.email_notificacion
+    if not destinatario:
         return
 
-    cliente_nombre = _obtener_nombre_cliente(orden.usuario, orden.cliente_nombre)
+    cliente_nombre = orden.cliente_nombre or _obtener_nombre_cliente(orden.usuario)
     lineas = list(orden.lineas_presupuesto.all())
     total_usd = sum(l.monto for l in lineas)
 
@@ -218,32 +222,38 @@ def enviar_email_presupuesto_reparacion(orden):
         'lineas': lineas,
         'total_usd': total_usd,
     }
-    _enviar_email_async(asunto, 'emails/cliente_reparacion_presupuesto.html', contexto, orden.usuario.email)
+    _enviar_email_async(asunto, 'emails/cliente_reparacion_presupuesto.html', contexto, destinatario)
 
 
 def enviar_email_pago_verificado(pago):
-    """Notifica al cliente logueado cuando su pago es verificado por el administrador."""
-    usuario = None
+    """Notifica al cliente (logueado o invitado con correo en orden) cuando su pago es verificado."""
+    destinatario = ''
+    cliente_nombre = 'Cliente'
     concepto_orden = "tu orden"
-    enlace_seguimiento = getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com') + "/perfil"
+    frontend_url = getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com')
+    enlace_seguimiento = frontend_url + "/perfil"
 
-    if pago.orden_servicio and pago.orden_servicio.usuario:
-        usuario = pago.orden_servicio.usuario
-        concepto_orden = f"la Reparación #{pago.orden_servicio.codigo_rastreo} ({pago.orden_servicio.equipo})"
-        enlace_seguimiento = f"{getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com')}/rastrear?codigo={pago.orden_servicio.codigo_rastreo}"
+    if pago.orden_servicio:
+        destinatario = pago.orden_servicio.email_notificacion
+        cliente_nombre = pago.orden_servicio.cliente_nombre or _obtener_nombre_cliente(pago.orden_servicio.usuario)
+        concepto_orden = f"la Orden #{pago.orden_servicio.codigo_rastreo} ({pago.orden_servicio.equipo})"
+        enlace_seguimiento = f"{frontend_url}/rastrear?codigo={pago.orden_servicio.codigo_rastreo}"
     elif pago.pedido_importacion and pago.pedido_importacion.usuario:
         usuario = pago.pedido_importacion.usuario
+        destinatario = usuario.email
+        cliente_nombre = _obtener_nombre_cliente(usuario, pago.pedido_importacion.cliente_nombre)
         concepto_orden = f"la Importación #{pago.pedido_importacion.codigo_seguimiento}"
-        enlace_seguimiento = f"{getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com')}/importacion/{pago.pedido_importacion.codigo_seguimiento}"
+        enlace_seguimiento = f"{frontend_url}/importacion/{pago.pedido_importacion.codigo_seguimiento}"
     elif pago.pedido_catalogo and pago.pedido_catalogo.usuario:
         usuario = pago.pedido_catalogo.usuario
+        destinatario = usuario.email
+        cliente_nombre = _obtener_nombre_cliente(usuario, pago.pedido_catalogo.cliente_nombre)
         concepto_orden = f"el Pedido de Catálogo #{pago.pedido_catalogo.codigo_seguimiento}"
-        enlace_seguimiento = f"{getattr(settings, 'FRONTEND_URL', 'https://mp-tech-4x0a.onrender.com')}/perfil"
+        enlace_seguimiento = f"{frontend_url}/perfil"
 
-    if not usuario or not usuario.email:
+    if not destinatario:
         return
 
-    cliente_nombre = _obtener_nombre_cliente(usuario)
     asunto = f"✅ Pago Verificado (${pago.monto_usd}) - MP Tech"
     contexto = {
         'subject': asunto,
@@ -252,7 +262,7 @@ def enviar_email_pago_verificado(pago):
         'concepto_orden': concepto_orden,
         'enlace_seguimiento': enlace_seguimiento,
     }
-    _enviar_email_async(asunto, 'emails/cliente_pago_verificado.html', contexto, usuario.email)
+    _enviar_email_async(asunto, 'emails/cliente_pago_verificado.html', contexto, destinatario)
 
 
 # ==============================================================================
@@ -320,19 +330,25 @@ def notificar_admin_nueva_reparacion(orden):
     """Notifica al administrador cuando se crea una nueva orden de servicio técnico."""
     admin_email = getattr(settings, 'ADMIN_EMAIL', 'grupomptech@gmail.com')
 
-    asunto = f"🔔 Nueva Solicitud de Reparación #{orden.codigo_rastreo} ({orden.equipo})"
+    asunto = f"🔔 Nueva Orden ({orden.get_tipo_servicio_display()}) #{orden.codigo_rastreo}"
+    datos = {
+        'Ticket': orden.codigo_rastreo,
+        'Tipo de Servicio': orden.get_tipo_servicio_display(),
+        'Equipo': orden.equipo,
+        'Cliente': orden.cliente_nombre or (orden.usuario.email if orden.usuario else "Invitado"),
+        'Teléfono': orden.cliente_telefono or (orden.usuario.perfil.telefono if orden.usuario and hasattr(orden.usuario, 'perfil') else "N/A"),
+        'Correo Notificaciones': orden.email_notificacion or "No suministrado",
+        'Usuario Registrado': "Sí (" + orden.usuario.email + ")" if orden.usuario else "No (Invitado)",
+        'Detalle / Falla': orden.falla_reportada or "Servicio estándar",
+        'Estado': orden.get_estado_display(),
+    }
+    if orden.costo_estimado_usd is not None:
+        datos['Estimado Inicial'] = f"${orden.costo_estimado_usd:.2f} USD"
+
     contexto = {
         'subject': asunto,
-        'titulo_evento': "Nuevo Equipo Solicitado para Reparación",
-        'datos_evento': {
-            'Ticket': orden.codigo_rastreo,
-            'Equipo': orden.equipo,
-            'Cliente': orden.cliente_nombre or (orden.usuario.email if orden.usuario else "Invitado"),
-            'Teléfono': orden.cliente_telefono or (orden.usuario.perfil.telefono if orden.usuario and hasattr(orden.usuario, 'perfil') else "N/A"),
-            'Usuario Registrado': "Sí (" + orden.usuario.email + ")" if orden.usuario else "No (Invitado)",
-            'Falla Reportada': orden.falla_reportada,
-            'Estado': orden.get_estado_display(),
-        },
+        'titulo_evento': f"Nueva Solicitud: {orden.get_tipo_servicio_display()}",
+        'datos_evento': datos,
         'detalle_items': [],
         'enlace_admin': f"{getattr(settings, 'SITE_BASE_URL', 'http://127.0.0.1:8000')}/admin/inventario/ordenservicio/{orden.pk}/change/",
     }

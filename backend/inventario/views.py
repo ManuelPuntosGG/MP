@@ -399,6 +399,10 @@ def api_ordenes(request, codigo=None):
         'codigo': orden.codigo_rastreo,
         'cliente': orden.cliente_nombre,
         'equipo': orden.equipo,
+        'tipo_servicio_raw': orden.tipo_servicio,
+        'tipo_servicio': orden.get_tipo_servicio_display(),
+        'costo_estimado_usd': float(orden.costo_estimado_usd) if orden.costo_estimado_usd is not None else None,
+        'detalles_servicio': orden.detalles_servicio_parsed(),
         'estado_raw': orden.estado,
         'estado': orden.get_estado_display(),
         'presupuesto_estado_raw': orden.presupuesto_estado,
@@ -416,7 +420,7 @@ def api_ordenes(request, codigo=None):
 
 @csrf_exempt
 def api_solicitar_reparacion(request):
-    """Crea una nueva orden de servicio de reparación desde React."""
+    """Crea una nueva orden de servicio (diagnóstico, mantenimiento, formateo, armado o upgrade) desde React."""
     if request.method != 'POST':
         return JsonResponse({'error': 'Método no permitido'}, status=405)
 
@@ -430,6 +434,8 @@ def api_solicitar_reparacion(request):
         nueva_orden = form.save(commit=False)
         if request.user.is_authenticated:
             nueva_orden.usuario = request.user
+            if not nueva_orden.cliente_email and request.user.email:
+                nueva_orden.cliente_email = request.user.email
         nueva_orden.save()
 
         try:
@@ -444,6 +450,8 @@ def api_solicitar_reparacion(request):
             'codigo': nueva_orden.codigo_rastreo,
             'cliente_nombre': nueva_orden.cliente_nombre,
             'equipo': nueva_orden.equipo,
+            'tipo_servicio': nueva_orden.get_tipo_servicio_display(),
+            'costo_estimado_usd': float(nueva_orden.costo_estimado_usd) if nueva_orden.costo_estimado_usd is not None else None,
         })
     else:
         errors = {field: errs[0] for field, errs in form.errors.items()}

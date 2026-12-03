@@ -946,4 +946,148 @@ class AdminUIRedesignTest(TestCase):
         self.assertEqual(badge_productos_alerta(req), '1')
 
 
+class ServiciosEstandarAPITest(TestCase):
+    def test_mantenimiento_preventivo_calcula_tarifa_por_equipo(self):
+        resp = self.client.post(
+            reverse('inventario:api_solicitar_reparacion'),
+            data=json.dumps({
+                'tipo_servicio': 'MANTENIMIENTO',
+                'cliente_nombre': 'Carlos Rivas',
+                'cliente_email': 'carlos.invitado@example.com',
+                'cliente_telefono': '04241234567',
+                'tipo_equipo': 'GAMER',
+                'equipo': 'ASUS TUF F15',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body['success'])
+        self.assertEqual(body['costo_estimado_usd'], 25.0)
+
+        orden = OrdenServicio.objects.get(codigo_rastreo=body['codigo'])
+        self.assertEqual(orden.tipo_servicio, 'MANTENIMIENTO')
+        self.assertEqual(orden.cliente_email, 'carlos.invitado@example.com')
+        self.assertEqual(orden.costo_estimado_usd, decimal.Decimal('25.00'))
+        self.assertEqual(orden.presupuesto_estado, 'SIN_PRESUPUESTO')
+
+    def test_software_con_respaldo_exige_politica_datos(self):
+        url = reverse('inventario:api_solicitar_reparacion')
+        resp_sin_aceptar = self.client.post(
+            url,
+            data=json.dumps({
+                'tipo_servicio': 'SOFTWARE',
+                'cliente_nombre': 'Laura Gómez',
+                'cliente_telefono': '04141112233',
+                'equipo': 'Lenovo IdeaPad 3',
+                'requiere_respaldo': True,
+                'acepta_politica_datos': False,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_sin_aceptar.status_code, 400)
+        self.assertIn('acepta_politica_datos', resp_sin_aceptar.json()['errors'])
+
+        resp_ok = self.client.post(
+            url,
+            data=json.dumps({
+                'tipo_servicio': 'SOFTWARE',
+                'cliente_nombre': 'Laura Gómez',
+                'cliente_telefono': '04141112233',
+                'equipo': 'Lenovo IdeaPad 3',
+                'requiere_respaldo': True,
+                'acepta_politica_datos': True,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_ok.status_code, 200)
+        orden = OrdenServicio.objects.get(codigo_rastreo=resp_ok.json()['codigo'])
+        self.assertEqual(orden.costo_estimado_usd, decimal.Decimal('12.00'))
+        self.assertTrue(orden.detalles_servicio_parsed().get('acepta_politica_datos'))
+
+    def test_armado_y_upgrade_minimo_cinco_dolares(self):
+        url = reverse('inventario:api_solicitar_reparacion')
+
+        # Armado PC Gamer -> base $7.00
+        resp_armado = self.client.post(
+            url,
+            data=json.dumps({
+                'tipo_servicio': 'ARMADO',
+                'cliente_nombre': 'Pedro Gil',
+                'cliente_telefono': '04125556677',
+                'tipo_pc': 'GAMER',
+                'presupuesto_sugerido': '$800',
+                'descripcion_uso': 'Gaming 1440p',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_armado.status_code, 200)
+        self.assertEqual(resp_armado.json()['costo_estimado_usd'], 7.0)
+
+        # Upgrade solo RAM ($3) -> aplica mínimo $5.00
+        resp_min = self.client.post(
+            url,
+            data=json.dumps({
+                'tipo_servicio': 'UPGRADE',
+                'cliente_nombre': 'Pedro Gil',
+                'cliente_telefono': '04125556677',
+                'componentes': ['RAM'],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_min.status_code, 200)
+        self.assertEqual(resp_min.json()['costo_estimado_usd'], 5.0)
+
+        # Upgrade RAM ($3) + Case ($7) -> $10.00
+        resp_sum = self.client.post(
+            url,
+            data=json.dumps({
+                'tipo_servicio': 'UPGRADE',
+                'cliente_nombre': 'Pedro Gil',
+                'cliente_telefono': '04125556677',
+                'componentes': ['RAM', 'CASE'],
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp_sum.status_code, 200)
+        self.assertEqual(resp_sum.json()['costo_estimado_usd'], 10.0)
+
+        # Consulta de ticket devuelve detalles estructurados
+        with patch('inventario.views.obtener_tasa_bcv_euro', return_value=1001.18):
+            resp_det = self.client.get(
+                reverse('inventario:api_orden_detalle', args=[resp_sum.json()['codigo']])
+            )
+        self.assertEqual(resp_det.status_code, 200)
+        det = resp_det.json()
+        self.assertEqual(det['tipo_servicio_raw'], 'UPGRADE')
+        self.assertEqual(det['costo_estimado_usd'], 10.0)
+        self.assertEqual(len(det['detalles_servicio']['componentes']), 2)
+
+    def test_email_notificacion_funciona_para_invitado_con_cliente_email(self):
+        from django.core import mail
+        from django.test import override_settings
+
+        with override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend'):
+            with patch('inventario.emails.threading.Thread') as mock_thread:
+                mock_thread.side_effect = lambda target, daemon=True: type(
+                    'SyncThread', (), {'start': staticmethod(target)}
+                )()
+                resp = self.client.post(
+                    reverse('inventario:api_solicitar_reparacion'),
+                    data=json.dumps({
+                        'tipo_servicio': 'DIAGNOSTICO',
+                        'cliente_nombre': 'Invitado Email',
+                        'cliente_email': 'invitado.test@example.com',
+                        'cliente_telefono': '04249998877',
+                        'equipo': 'RTX 3080',
+                        'falla_reportada': 'Artefactos en pantalla',
+                    }),
+                    content_type='application/json',
+                )
+                self.assertEqual(resp.status_code, 200)
+                destinatarios = [addr for msg in mail.outbox for addr in msg.to]
+                self.assertIn('invitado.test@example.com', destinatarios)
+
+
+
 

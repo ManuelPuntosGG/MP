@@ -483,16 +483,18 @@ class UserProfileInline(StackedInline):
 class OrdenServicioAdmin(ModelAdmin):
     list_display = (
         'codigo_rastreo',
+        'tipo_servicio_badge',
         'cliente_nombre',
         'equipo',
+        'costo_estimado_usd',
         'estado_badge',
         'presupuesto_badge',
         'fecha_ingreso',
         'notificar_cliente',
         'imprimir_ticket_link',
     )
-    list_filter = (ReparacionesActivasFilter, 'estado', 'presupuesto_estado', 'fecha_ingreso')
-    search_fields = ('codigo_rastreo', 'cliente_nombre', 'cliente_telefono', 'equipo')
+    list_filter = (ReparacionesActivasFilter, 'tipo_servicio', 'estado', 'presupuesto_estado', 'fecha_ingreso')
+    search_fields = ('codigo_rastreo', 'cliente_nombre', 'cliente_email', 'cliente_telefono', 'equipo')
     list_select_related = ('usuario',)
     list_per_page = 25
     ordering = ('-fecha_ingreso',)
@@ -500,13 +502,15 @@ class OrdenServicioAdmin(ModelAdmin):
     compressed_fields = True
 
     inlines = [AvanceOrdenInline, LineaPresupuestoInline, PagoInline]
-    readonly_fields = ('codigo_rastreo', 'fecha_ingreso', 'qr_code', 'presupuesto_estado')
+    readonly_fields = ('codigo_rastreo', 'fecha_ingreso', 'qr_code', 'presupuesto_estado', 'resumen_servicio')
 
     fieldsets = (
-        ('Datos del Cliente', {
+        ('Datos del Cliente y Servicio', {
             'fields': (
-                ('cliente_nombre', 'cliente_telefono'),
-                ('codigo_rastreo', 'equipo'),
+                ('cliente_nombre', 'cliente_telefono', 'cliente_email'),
+                ('codigo_rastreo', 'tipo_servicio', 'costo_estimado_usd'),
+                'equipo',
+                'resumen_servicio',
                 'falla_reportada',
             ),
         }),
@@ -518,11 +522,83 @@ class OrdenServicioAdmin(ModelAdmin):
         ('Fechas y Sistema', {
             'fields': (
                 ('fecha_ingreso', 'fecha_entrega'),
+                'detalles_servicio_json',
                 'qr_code',
             ),
             'classes': ('collapse',),
         }),
     )
+
+    @display(
+        description='Servicio',
+        label={
+            'DIAGNOSTICO': 'info',
+            'MANTENIMIENTO': 'success',
+            'SOFTWARE': 'warning',
+            'ARMADO': 'info',
+            'UPGRADE': 'info',
+        },
+    )
+    def tipo_servicio_badge(self, obj):
+        return obj.tipo_servicio, obj.get_tipo_servicio_display()
+
+    @display(description='Resumen del Servicio Solicitado')
+    def resumen_servicio(self, obj):
+        detalles = obj.detalles_servicio_parsed()
+        if not detalles:
+            return format_html(
+                '<span class="text-xs text-font-subtle-light dark:text-font-subtle-dark">'
+                'Solicitud estándar ({})'
+                '</span>',
+                obj.get_tipo_servicio_display(),
+            )
+
+        etiquetas = {
+            'modalidad': 'Modalidad',
+            'rango_referencial': 'Tarifa referencial',
+            'tipo_equipo': 'Tipo de equipo',
+            'modelo_detalle': 'Modelo indicado',
+            'nota_sobrecargos': 'Nota de sobrecargos',
+            'requiere_respaldo': 'Requiere respaldo',
+            'tarifa_respaldo': 'Tarifa de respaldo',
+            'acepta_politica_datos': 'Política de datos aceptada',
+            'politica_aceptada_en': 'Fecha aceptación política',
+            'tipo_pc': 'Tipo de PC',
+            'presupuesto_sugerido': 'Presupuesto sugerido',
+            'descripcion_uso': 'Uso final / Notas',
+            'subtotal_componentes': 'Subtotal componentes (USD)',
+            'minimo_aplicado': 'Mínimo $5 aplicado',
+        }
+        pares = []
+        for k, v in detalles.items():
+            if v in (None, '', []):
+                continue
+            if k == 'componentes' and isinstance(v, list):
+                texto_comp = ', '.join(
+                    f"{c.get('nombre')} (${float(c.get('precio', 0)):.2f})"
+                    for c in v if isinstance(c, dict)
+                )
+                pares.append(('Componentes a instalar', texto_comp))
+            elif k == 'tipo_equipo_code':
+                continue
+            else:
+                val_str = 'Sí' if v is True else ('No' if v is False else str(v))
+                pares.append((etiquetas.get(k, k), val_str))
+
+        if not pares:
+            return '-'
+
+        filas = format_html_join(
+            '',
+            '<tr><td style="width: 38%;"><strong>{}</strong></td><td>{}</td></tr>',
+            pares,
+        )
+        return format_html(
+            '<div class="mp-products-wrap">'
+            '<table class="mp-products-table"><tbody>{}</tbody></table>'
+            '</div>',
+            filas,
+        )
 
     @display(
         description='Estado',

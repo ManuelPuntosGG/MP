@@ -18,7 +18,7 @@ export default function Layout() {
   const navLinks = [
     { name: 'Inicio', path: '/', icon: 'bi-house-door' },
     { name: 'Catálogo', path: '/catalogo', icon: 'bi-grid' },
-    { name: 'Rastrear Orden', path: '/rastrear', icon: 'bi-tools' },
+    { name: 'Servicios', path: '/rastrear', icon: 'bi-tools' },
     { name: 'Importaciones', path: '/importaciones', icon: 'bi-box-seam' },
   ];
 
@@ -27,7 +27,7 @@ export default function Layout() {
     const routeTitles: Record<string, string> = {
       '/': 'MP Tech | Soluciones Tecnológicas y Servicio Técnico',
       '/catalogo': 'Tienda Virtual y Catálogo | MP Tech',
-      '/rastrear': 'Rastreo y Solicitud de Servicio Técnico | MP Tech',
+      '/rastrear': 'Servicios Técnicos y Rastreo de Órdenes | MP Tech',
       '/importaciones': 'Cotizador de Importaciones | MP Tech',
       '/login': 'Iniciar Sesión | MP Tech',
       '/perfil': 'Mi Perfil y Operaciones | MP Tech',

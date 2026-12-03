@@ -245,6 +245,21 @@ class OrdenServicio(models.Model):
         ('RECHAZADO', 'Rechazado por el Cliente'),
     ]
 
+    TIPOS_SERVICIO = [
+        ('DIAGNOSTICO', 'Revisión y Diagnóstico Técnico'),
+        ('MANTENIMIENTO', 'Mantenimiento Preventivo'),
+        ('SOFTWARE', 'Formateo e Instalación de S.O. + Drivers'),
+        ('ARMADO', 'Armado de PC'),
+        ('UPGRADE', 'Upgrade de Componentes'),
+    ]
+
+    tipo_servicio = models.CharField(
+        max_length=20,
+        choices=TIPOS_SERVICIO,
+        default='DIAGNOSTICO',
+        verbose_name="Tipo de Servicio",
+        db_index=True,
+    )
     presupuesto_estado = models.CharField(
         max_length=20,
         choices=ESTADOS_PRESUPUESTO,
@@ -257,12 +272,24 @@ class OrdenServicio(models.Model):
         verbose_name="Usuario"
     )
     cliente_nombre = models.CharField(max_length=150, verbose_name="Nombre")
+    cliente_email = models.EmailField(blank=True, verbose_name="Correo electrónico")
     cliente_telefono = models.CharField(max_length=20, verbose_name="Teléfono")
     equipo = models.CharField(
         max_length=200,
         help_text="Ej. RTX 3060 EVGA XC GAMING, Laptop HP Pavilion 15, etc."
     )
-    falla_reportada = models.TextField()
+    falla_reportada = models.TextField(blank=True)
+    costo_estimado_usd = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        verbose_name="Estimado Inicial ($)",
+    )
+    detalles_servicio_json = models.TextField(
+        blank=True,
+        verbose_name="Detalles del Servicio (JSON)",
+    )
 
     codigo_rastreo = models.CharField(
         max_length=12,
@@ -336,6 +363,25 @@ class OrdenServicio(models.Model):
                 enviar_email_presupuesto_reparacion(self)
             except Exception as e:
                 logger.error("Error al despachar email de presupuesto en orden %s: %s", self.codigo_rastreo, e)
+
+    @property
+    def email_notificacion(self):
+        """Retorna el correo indicado en la orden o, en su defecto, el del usuario asociado."""
+        email_directo = (self.cliente_email or '').strip().lower()
+        if email_directo:
+            return email_directo
+        if self.usuario and self.usuario.email:
+            return self.usuario.email.strip().lower()
+        return ''
+
+    def detalles_servicio_parsed(self):
+        """Retorna el diccionario estructurado del servicio solicitado desde JSON."""
+        try:
+            data = json.loads(self.detalles_servicio_json) if self.detalles_servicio_json else {}
+            return data if isinstance(data, dict) else {}
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Error parseando detalles_servicio_json en OrdenServicio %s", self.pk)
+            return {}
 
     @property
     def enlace_whatsapp(self):
