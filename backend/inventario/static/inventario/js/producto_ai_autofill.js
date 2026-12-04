@@ -122,12 +122,69 @@
             }, 1800);
         }
 
-        async function ejecutarExtraccion(forzarSobreescritura) {
-            const file = imagenInput.files && imagenInput.files[0];
+        let cachedMemoryFile = null;
+        let currentPreviewObjectUrl = null;
+
+        /**
+         * Clona el archivo seleccionado en un File respaldado 100% en memoria (ArrayBuffer)
+         * y lo reasigna al <input type="file"> mediante DataTransfer.
+         * Esto evita ERR_UPLOAD_FILE_CHANGED en Chrome Android cuando se edita el formulario
+         * o el proveedor content:// / MediaStore invalida o modifica el descriptor original.
+         */
+        async function congelarArchivoEnMemoria(file) {
             if (!file) {
+                cachedMemoryFile = null;
+                return null;
+            }
+            if (file === cachedMemoryFile) {
+                return file;
+            }
+            try {
+                const buffer = await file.arrayBuffer();
+                const memoryFile = new File(
+                    [buffer],
+                    file.name || 'producto.jpg',
+                    {
+                        type: file.type || 'image/jpeg',
+                        lastModified: file.lastModified || Date.now(),
+                    }
+                );
+                if (typeof DataTransfer !== 'undefined') {
+                    const dt = new DataTransfer();
+                    dt.items.add(memoryFile);
+                    imagenInput.files = dt.files;
+                }
+                cachedMemoryFile = memoryFile;
+                return memoryFile;
+            } catch (_err) {
+                cachedMemoryFile = null;
+                return file;
+            }
+        }
+
+        function actualizarVistaPrevia(file) {
+            if (currentPreviewObjectUrl) {
+                URL.revokeObjectURL(currentPreviewObjectUrl);
+                currentPreviewObjectUrl = null;
+            }
+            if (!file) {
+                previewImg.style.display = 'none';
+                previewImg.removeAttribute('src');
+                return;
+            }
+            currentPreviewObjectUrl = URL.createObjectURL(file);
+            previewImg.src = currentPreviewObjectUrl;
+            previewImg.style.display = 'block';
+        }
+
+        async function ejecutarExtraccion(forzarSobreescritura, fileOverride) {
+            const rawFile = fileOverride || (imagenInput.files && imagenInput.files[0]);
+            if (!rawFile) {
                 setStatus('Primero selecciona una imagen del producto.', 'error');
                 return;
             }
+
+            const file = await congelarArchivoEnMemoria(rawFile);
 
             extractBtn.disabled = true;
             extractBtn.setAttribute('aria-busy', 'true');
@@ -207,25 +264,43 @@
             }
         }
 
-        imagenInput.addEventListener('change', function () {
-            const file = imagenInput.files && imagenInput.files[0];
-            if (!file) {
-                previewImg.style.display = 'none';
+        imagenInput.addEventListener('change', async function () {
+            const rawFile = imagenInput.files && imagenInput.files[0];
+            if (!rawFile) {
+                cachedMemoryFile = null;
+                actualizarVistaPrevia(null);
                 return;
             }
-            const reader = new FileReader();
-            reader.onload = function (ev) {
-                previewImg.src = ev.target.result;
-                previewImg.style.display = 'block';
-            };
-            reader.readAsDataURL(file);
 
-            ejecutarExtraccion(false);
+            const stableFile = await congelarArchivoEnMemoria(rawFile);
+            actualizarVistaPrevia(stableFile);
+            ejecutarExtraccion(false, stableFile);
         });
 
         extractBtn.addEventListener('click', function () {
-            ejecutarExtraccion(true);
+            ejecutarExtraccion(true, cachedMemoryFile);
         });
+
+        const parentForm = imagenInput.closest('form');
+        if (parentForm) {
+            parentForm.addEventListener('submit', function () {
+                if (
+                    cachedMemoryFile &&
+                    imagenInput.files &&
+                    imagenInput.files.length > 0 &&
+                    imagenInput.files[0] !== cachedMemoryFile &&
+                    typeof DataTransfer !== 'undefined'
+                ) {
+                    try {
+                        const dt = new DataTransfer();
+                        dt.items.add(cachedMemoryFile);
+                        imagenInput.files = dt.files;
+                    } catch (_err) {
+                        // Si no es posible reasignar, continúa el envío normal
+                    }
+                }
+            });
+        }
     }
 
     if (document.readyState === 'loading') {
